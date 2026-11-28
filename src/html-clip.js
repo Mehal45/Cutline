@@ -10,14 +10,18 @@ const cache = new Map();   // `${path}|${frame}` -> ImageBitmap (most recent las
 const CACHE_MAX = 90;
 const STEP = 120;          // frames are keyed to 1/120 s
 
+/** media.layer = { hide, drop } (see desktop/html-clip.cjs): one page can feed several differently-filtered clips. */
+const layerKey = (media) => media.path + (media.layer ? "|" + JSON.stringify(media.layer) : "");
+
 /** Opens (once) the composition behind a media item: { id, width, height, duration }. */
 export function openHtml(media) {
   if (!desktop?.html) return Promise.reject(new Error("HTML clips need the Cutline desktop app"));
-  let h = handles.get(media.path);
+  const hk = layerKey(media);
+  let h = handles.get(hk);
   if (!h) {
-    h = desktop.html.open(media.path);
-    h.catch(() => handles.delete(media.path));
-    handles.set(media.path, h);
+    h = desktop.html.open(media.path, media.layer || {});
+    h.catch(() => handles.delete(hk));
+    handles.set(hk, h);
   }
   return h;
 }
@@ -31,7 +35,7 @@ function remember(key, bmp) {
 
 /** The picture of an HTML clip at its own time t (seconds), as an ImageBitmap. */
 export async function htmlFrameAt(media, t) {
-  const key = `${media.path}|${Math.round(t * STEP)}`;
+  const key = `${layerKey(media)}|${Math.round(t * STEP)}`;
   const hit = cache.get(key);
   if (hit) { cache.delete(key); cache.set(key, hit); return hit; }
   const h = await openHtml(media);
@@ -48,7 +52,7 @@ const pending = new Map(); // item id -> time being fetched
 
 /** For the live preview: the newest picture available (null until the first one arrives). */
 export function htmlPreviewFrame(item, media, t) {
-  const key = `${media.path}|${Math.round(t * STEP)}`;
+  const key = `${layerKey(media)}|${Math.round(t * STEP)}`;
   const hit = cache.get(key);
   if (hit) { shown.set(item.id, hit); return { frame: hit, loading: false }; }
   if (!pending.has(item.id)) {

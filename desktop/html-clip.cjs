@@ -19,14 +19,25 @@ const TYPES = {
 
 const clips = new Map(); // id -> { win, server, root, entry, width, height, duration }
 
-/** Makes the page transparent and loads the runtime first, before the composition's own scripts. */
-function prepareHtml(html) {
-  const head = `<script src="/__cutline_hf_runtime.js"></script><style>html,body{background:transparent!important}</style>`;
+/**
+ * Makes the page transparent and loads the runtime first, before the composition's own scripts.
+ * layer = { hide: [css selectors], drop: [element ids] } turns a full composition into one layer of it: hidden
+ * elements stay in the page (their animations still run) but don't paint; dropped elements (usually <video>s
+ * that Cutline plays itself) are removed so the page never decodes them.
+ */
+function prepareHtml(html, layer = {}) {
+  for (const id of layer.drop || []) {
+    const safe = String(id).replace(/[^\w-]/g, "");
+    html = html.replace(new RegExp(`<(video|audio|img)\\b[^>]*\\bid="${safe}"[^>]*>(\\s*</\\1>)?`, "gi"), "");
+  }
+  const hide = (layer.hide || []).filter((x) => typeof x === "string" && !/[{}<]/.test(x));
+  const head = `<script src="/__cutline_hf_runtime.js"></script><style>html,body,#root,[data-composition-id]{background:transparent!important}`
+    + (hide.length ? `${hide.join(",")}{opacity:0!important}` : "") + `</style>`;
   return /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (m) => m + head) : head + html;
 }
 
 /** A static server for the composition's folder (pages need http for modules, fonts and media ranges). */
-function serveFolder(root, entry) {
+function serveFolder(root, entry, layer) {
   const server = http.createServer(async (req, res) => {
     try {
       let rel = decodeURIComponent(new URL(req.url, "http://x").pathname);
@@ -41,7 +52,7 @@ function serveFolder(root, entry) {
       if (!stat?.isFile()) { res.writeHead(404); return res.end(); }
       const type = TYPES[path.extname(file).toLowerCase()] || "application/octet-stream";
       if (type.startsWith("text/html")) {
-        const html = prepareHtml(await fs.promises.readFile(file, "utf8"));
+        const html = prepareHtml(await fs.promises.readFile(file, "utf8"), rel === "/" + entry ? layer : {});
         res.writeHead(200, { "Content-Type": type, "Cache-Control": "no-store" });
         return res.end(html);
       }
@@ -76,12 +87,12 @@ const SEEK = (t) => `(window.__hf && typeof window.__hf.seek === "function") ? w
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function open(file) {
+async function open(file, layer = {}) {
   file = path.resolve(file);
   const html = await fs.promises.readFile(file, "utf8");
   const { width, height } = compositionSize(html);
   const root = path.dirname(file), entry = path.basename(file);
-  const server = await serveFolder(root, entry);
+  const server = await serveFolder(root, entry, layer);
   const win = new BrowserWindow({
     width, height, show: false, frame: false, transparent: true, backgroundColor: "#00000000", useContentSize: true,
     enableLargerThanScreen: true,
@@ -122,15 +133,16 @@ async function frame(id, t) {
       if (document.fonts) await document.fonts.ready;
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     })()`);
-    // Offscreen pages paint on their own schedule: take the first full paint made after the seek settled.
-    const painted = new Promise((resolve) => {
+    // Offscreen pages paint on their own schedule: wait for the paint that follows the seek (or a short timeout
+    // when nothing changed), then take the whole composited picture.
+    await new Promise((resolve) => {
       const wc = c.win.webContents;
-      const timer = setTimeout(() => { wc.removeListener("paint", on); resolve(null); }, 1000);
-      function on(_e, _dirty, image) { clearTimeout(timer); wc.removeListener("paint", on); resolve(image); }
-      wc.on("paint", on);
+      const timer = setTimeout(done, 250);
+      function done() { clearTimeout(timer); wc.removeListener("paint", done); resolve(); }
+      wc.on("paint", done);
       wc.invalidate();
     });
-    const img = (await painted) || await c.win.webContents.capturePage();
+    const img = await c.win.webContents.capturePage();
     const { width, height } = img.getSize();
     const bgra = img.toBitmap(); // premultiplied BGRA
     const out = Buffer.allocUnsafe(bgra.length);
@@ -155,7 +167,7 @@ function close(id) {
 }
 
 function setupHtmlClips() {
-  ipcMain.handle("cutline:html-open", (_e, file) => open(String(file)));
+  ipcMain.handle("cutline:html-open", (_e, file, layer) => open(String(file), layer && typeof layer === "object" ? layer : {}));
   ipcMain.handle("cutline:html-frame", (_e, id, t) => frame(id, t));
   ipcMain.handle("cutline:html-close", (_e, id) => close(id));
 }
