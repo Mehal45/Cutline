@@ -45,7 +45,8 @@ let input = null, maskCanvas = null;
 function frameKey(el) {
   if (typeof VideoFrame !== "undefined" && el instanceof VideoFrame) return "f" + el.timestamp;
   if (el instanceof HTMLVideoElement) return "v" + el.currentTime + ":" + el.readyState;
-  return "i" + (el.src || "");
+  if (el?.src) return "i" + el.src;
+  return null; // canvases / bitmaps: their content can change in place, so never served from the cache
 }
 
 /**
@@ -59,7 +60,7 @@ export function cutoutFrame(item, el, sw, sh) {
   if (status !== "ready") { if (status === "idle") loadCutout(); return null; }
   const key = frameKey(el) + ":" + sw + "x" + sh + ":" + (item.cutout.invert ? 1 : 0) + ":" + (item.cutout.feather ?? 2);
   let entry = cache.get(item.id);
-  if (entry?.key === key) return entry.canvas;
+  if (!key.startsWith("null") && entry?.key === key) return entry.canvas;
   try {
     // Segment a downscaled copy; the mask is then stretched back over the full frame.
     const scale = Math.min(1, 512 / Math.max(sw, sh));
@@ -119,7 +120,7 @@ export function matteCutout(item, el, matte, sw, sh) {
   if (!mw || !mh) return null;
   const key = frameKey(el) + "|" + frameKey(matte) + ":" + sw + "x" + sh + ":" + (item.cutout?.invert ? 1 : 0);
   const entry = matteCache.get(item.id);
-  if (entry?.key === key) return entry.canvas;
+  if (!key.includes("null") && entry?.key === key) return entry.canvas;
   // Mask brightness -> alpha.
   if (!matteWork || matteWork.canvas.width !== mw || matteWork.canvas.height !== mh) matteWork = new OffscreenCanvas(mw, mh).getContext("2d", { willReadFrequently: true });
   matteWork.globalCompositeOperation = "copy";

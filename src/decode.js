@@ -21,6 +21,8 @@ const desk = () => (typeof window !== "undefined" ? window.cutlineDesktop : null
 async function demuxMedia(media) {
   const src = await byteSource(media);
   // Desktop: MKV recordings use their saved scan (one read of the file, ever) instead of being parsed here.
+  // WebM cut-outs can carry transparency, which only this reader keeps; OBS .mkv recordings use the scan.
+  if (/\.webm$/i.test(media.name || "") && src.size <= lazyBytes()) return demuxFile(media.file);
   if (isMatroska(media) && media.path && desk()?.scan) return demuxScanned(media, src);
   if (src.size > lazyBytes()) return demuxLazy(src);
   return demuxFile(media.file);
@@ -329,6 +331,7 @@ const ID = {
   TrackNumber: 0xd7, TrackType: 0x83, CodecID: 0x86, CodecPrivate: 0x63a2, Video: 0xe0, PixelWidth: 0xb0,
   PixelHeight: 0xba, DefaultDuration: 0x23e383, Cluster: 0x1f43b675, Timecode: 0xe7, SimpleBlock: 0xa3,
   BlockGroup: 0xa0, Block: 0xa1, ReferenceBlock: 0xfb,
+  BlockAdditions: 0x75a1, BlockMore: 0xa6, BlockAddID: 0xee, BlockAdditional: 0xa5,
 };
 // Elements that can follow a Cluster of unknown size (it ends where one of these starts).
 const TOP = new Set([ID.Cluster, 0x1c53bb6b, 0x1254c367, 0x1043a770, 0x1941a469, 0x114d9b74, ID.Info, ID.Tracks]);
@@ -388,12 +391,12 @@ async function demuxMatroska(buf) {
   let scale = 1e6; // nanoseconds per timecode unit
   const tracks = [];
   const blocks = []; // { track, tc, key, data } in file (decode) order
-  const readBlock = (pos, size, cluster, simple, keyHint) => {
+  const readBlock = (pos, size, cluster, simple, keyHint, alpha) => {
     const tn = vint(bytes, pos);
     const rel = ((bytes[pos + tn.len] << 24) >> 16) | bytes[pos + tn.len + 1]; // signed 16-bit
     const flags = bytes[pos + tn.len + 2];
     if (flags & 0x06) return; // laced blocks are audio; not needed
-    blocks.push({ track: tn.value, tc: cluster + rel, key: simple ? !!(flags & 0x80) : keyHint, data: bytes.subarray(pos + tn.len + 3, pos + size) });
+    blocks.push({ track: tn.value, tc: cluster + rel, key: simple ? !!(flags & 0x80) : keyHint, data: bytes.subarray(pos + tn.len + 3, pos + size), alpha });
   };
   const segment = (pos, end) => children(bytes, pos, end, (cid, cpos, csize, unknown) => {
     if (cid === ID.Info) children(bytes, cpos, cpos + csize, (iid, ipos, isize) => { if (iid === ID.TimecodeScale) scale = uint(bytes, ipos, isize); });
@@ -420,12 +423,23 @@ async function demuxMatroska(buf) {
         if (bid === ID.Timecode) tc = uint(bytes, bpos, bsize);
         else if (bid === ID.SimpleBlock) readBlock(bpos, bsize, tc, true);
         else if (bid === ID.BlockGroup) {
-          let block = null, ref = false;
+          let block = null, ref = false, alpha = null;
           children(bytes, bpos, bpos + bsize, (gid, gpos, gsize) => {
             if (gid === ID.Block) block = [gpos, gsize];
             if (gid === ID.ReferenceBlock) ref = true;
+            // VP8/VP9 with transparency (WebM alpha_mode 1): the alpha plane is a second bitstream in
+            // BlockAdditional with BlockAddID 1, coded as a picture whose brightness is the alpha.
+            if (gid === ID.BlockAdditions) children(bytes, gpos, gpos + gsize, (aid, apos, asize) => {
+              if (aid !== ID.BlockMore) return;
+              let addId = 1, add = null;
+              children(bytes, apos, apos + asize, (mid, mpos, msize) => {
+                if (mid === ID.BlockAddID) addId = uint(bytes, mpos, msize);
+                if (mid === ID.BlockAdditional) add = bytes.subarray(mpos, mpos + msize);
+              });
+              if (addId === 1 && add) alpha = add;
+            });
           });
-          if (block) readBlock(block[0], block[1], tc, false, !ref);
+          if (block) readBlock(block[0], block[1], tc, false, !ref, alpha);
         }
       }, unknown);
     }
@@ -446,11 +460,16 @@ async function demuxMatroska(buf) {
   const toUs = (tc) => (tc * scale) / 1000;
   const frameUs = video.frameNs ? video.frameNs / 1000 : 16667;
   const t0 = toUs(pts[0]);
-  return {
-    config,
-    samples: mine.map((b) => {
-      const n = nextOf.get(b.tc);
-      return { key: b.key, ts: toUs(b.tc) - t0, dur: n != null ? toUs(n) - toUs(b.tc) : frameUs, data: b.data };
-    }),
-  };
+  const samples = mine.map((b) => {
+    const n = nextOf.get(b.tc);
+    return { key: b.key, ts: toUs(b.tc) - t0, dur: n != null ? toUs(n) - toUs(b.tc) : frameUs, data: b.data };
+  });
+  // Transparency: when (nearly) every frame carries an alpha picture, it becomes a second stream decoded in
+  // step with the colour (see export: "<id>#alpha"). A frame without one is treated as fully opaque.
+  const withAlpha = mine.filter((b) => b.alpha).length;
+  let alpha = null;
+  if (/VP[89]/.test(video.codec) && withAlpha > mine.length * 0.9) {
+    alpha = { config, samples: mine.map((b, i) => (b.alpha ? { ...samples[i], data: b.alpha } : null)).filter(Boolean) };
+  }
+  return { config, samples, alpha };
 }

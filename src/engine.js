@@ -399,8 +399,12 @@ function drawVisual(ctx, project, item, lt, W, H) {
   const crop = (!renderLock.exporting && getState().cropping?.id === item.id ? null : item.crop) || NO_CROP;
   const fit = Math.min(W / sw, H / sh);
   const fx = fxSettingsAt(item, lt);
-  const src = (item.cutout?.mode === "matte" ? matteCutout(item, el, matteFor(project, item, lt), sw, sh)
-    : item.cutout?.mode && cutoutFrame(item, el, sw, sh)) || el;
+  // Export of a transparent WebM: its decoded alpha pictures cut the colour ones (the preview's <video> is
+  // already transparent).
+  const alphaPic = exportFrames.get(item.id + "#alpha");
+  const own = alphaPic ? matteCutout({ id: item.id + "#alpha" }, el, alphaPic, sw, sh) : el;
+  const src = (item.cutout?.mode === "matte" ? matteCutout(item, own, matteFor(project, item, lt), sw, sh)
+    : item.cutout?.mode && cutoutFrame(item, own, sw, sh)) || own;
   // 3D tilt (degrees, keyframeable): the item is drawn flat on its own layer, then tilted on the GPU.
   const tiltX = valueAt(item, "tiltX", lt, item.tiltX || 0), tiltY = valueAt(item, "tiltY", lt, item.tiltY || 0);
   const tilted = Math.abs(tiltX) > 0.01 || Math.abs(tiltY) > 0.01;

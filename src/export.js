@@ -171,7 +171,7 @@ function keepPicture(id, src) {
  */
 async function prepareFrame(project, t, decoders, smooth) {
   const visible = visibleSources(project, t);
-  const live = new Set(visible.flatMap((c) => [c.item.id, c.item.id + "#matte"]));
+  const live = new Set(visible.flatMap((c) => [c.item.id, c.item.id + "#matte", c.item.id + "#alpha"]));
   for (const [id, dec] of decoders) {
     if (!live.has(id)) { dec?.close(); decoders.delete(id); exportFrames.delete(id); }
   }
@@ -217,6 +217,14 @@ async function prepareFrame(project, t, decoders, smooth) {
     else {
       exportFrames.delete(c.item.id);
       await seekClipElement(c.item, media, c.sourceTime);
+    }
+    // Transparent WebM (VP8/VP9 alpha): the alpha pictures are decoded in step with the colour ones.
+    const own = await demux(media);
+    if (own?.alpha) {
+      const ak = c.item.id + "#alpha";
+      if (!decoders.has(ak)) decoders.set(ak, new SegmentDecoder(own.alpha, c.sourceTime));
+      const af = await decoders.get(ak).frameAt(c.sourceTime).catch(() => null);
+      if (af) exportFrames.set(ak, af); else exportFrames.delete(ak);
     }
     // A mask video for this clip (matte cut-out, or the speaker's mask for texts behind the person).
     const matteId = c.item.cutout?.mode === "matte" ? c.item.cutout.mediaId : c.item.personMatte?.mediaId;
