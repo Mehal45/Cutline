@@ -87,23 +87,25 @@ const SEEK = (t) => `(window.__hf && typeof window.__hf.seek === "function") ? w
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function open(file, layer = {}) {
+async function open(file, layer = {}, scale = 1) {
+  scale = Math.min(1, Math.max(0.1, Number(scale) || 1));
   file = path.resolve(file);
   const html = await fs.promises.readFile(file, "utf8");
   const { width, height } = compositionSize(html);
   const root = path.dirname(file), entry = path.basename(file);
   const server = await serveFolder(root, entry, layer);
   const win = new BrowserWindow({
-    width, height, show: false, frame: false, transparent: true, backgroundColor: "#00000000", useContentSize: true,
+    width: Math.round(width * scale), height: Math.round(height * scale), show: false, frame: false, transparent: true, backgroundColor: "#00000000", useContentSize: true,
     enableLargerThanScreen: true,
     webPreferences: { offscreen: true, sandbox: true, contextIsolation: true, backgroundThrottling: false, autoplayPolicy: "no-user-gesture-required" },
   });
-  win.setContentSize(width, height);
+  win.setContentSize(Math.round(width * scale), Math.round(height * scale));
   const log = [];
   win.webContents.on("console-message", (e) => { if (log.length < 20) log.push(`[${e.level}] ${e.message}`); });
   win.webContents.setAudioMuted(true); // the clip's sound, if any, is not part of the picture layer
   win.webContents.setFrameRate(60);
   await win.loadURL(`http://127.0.0.1:${server.address().port}/`);
+  if (scale !== 1) win.webContents.setZoomFactor(scale); // the page lays out at full size, drawn smaller
   // Ready when the runtime can seek and knows the length (same check as the HyperFrames renderer).
   let duration = 0;
   for (let i = 0; i < 300; i++) {
@@ -178,7 +180,7 @@ function close(id) {
 }
 
 function setupHtmlClips() {
-  ipcMain.handle("cutline:html-open", (_e, file, layer) => open(String(file), layer && typeof layer === "object" ? layer : {}));
+  ipcMain.handle("cutline:html-open", (_e, file, layer, scale) => open(String(file), layer && typeof layer === "object" ? layer : {}, scale));
   ipcMain.handle("cutline:html-frame", (_e, id, t) => frame(id, t));
   ipcMain.handle("cutline:html-close", (_e, id) => close(id));
 }

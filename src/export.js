@@ -169,14 +169,14 @@ function keepPicture(id, src) {
  * Picks (or makes) the picture each video shows at export time t. With `smooth` = { method, blur, fps }, frames
  * that fall between two real frames are interpolated, and `blur` (0..1 of a frame) adds motion blur.
  */
-async function prepareFrame(project, t, decoders, smooth, nextT = null) {
+async function prepareFrame(project, t, decoders, smooth, nextT = null, htmlScale = 1) {
   const visible = visibleSources(project, t);
   const live = new Set(visible.flatMap((c) => [c.item.id, c.item.id + "#matte", c.item.id + "#alpha"]));
   for (const [id, dec] of decoders) {
     if (!live.has(id)) { dec?.close(); decoders.delete(id); exportFrames.delete(id); }
   }
   // HTML layers are drawn by their own pages: ask all of them at once, while the videos decode.
-  const htmlJobs = visible.filter((c) => c.media?.kind === "html").map((c) => htmlFrameAt(c.media, c.sourceTime).then((b) => [c.item.id, b]));
+  const htmlJobs = visible.filter((c) => c.media?.kind === "html").map((c) => htmlFrameAt(c.media, c.sourceTime, htmlScale).then((b) => [c.item.id, b]));
   for (const c of visible) {
     const media = c.media;
     if (!media || media.kind === "audio") continue;
@@ -241,7 +241,7 @@ async function prepareFrame(project, t, decoders, smooth, nextT = null) {
   }
   for (const [id, b] of await Promise.all(htmlJobs)) exportFrames.set(id, b);
   // Start the next frame's HTML pictures now; they're ready by the time this frame is encoded.
-  if (nextT != null) for (const c of visibleSources(project, nextT)) if (c.media?.kind === "html") htmlFrameAt(c.media, c.sourceTime).catch(() => {});
+  if (nextT != null) for (const c of visibleSources(project, nextT)) if (c.media?.kind === "html") htmlFrameAt(c.media, c.sourceTime, htmlScale).catch(() => {});
 }
 
 /**
@@ -249,6 +249,11 @@ async function prepareFrame(project, t, decoders, smooth, nextT = null) {
  * opts = { width, height, fps, codec: "avc"|"hevc"|"av1"|"vp9", quality } (defaults: project size, H.264, high).
  */
 export async function exportMp4(project, onProgress, signal, opts = {}) {
+  // Draft (review copies): half size, small file; HTML layers are drawn at that size too.
+  if (opts.draft) {
+    const k = Math.min(1, 960 / Math.max(project.width, project.height));
+    opts = { quality: "small", ...opts, width: opts.width ?? Math.round(project.width * k / 2) * 2, height: opts.height ?? Math.round(project.height * k / 2) * 2 };
+  }
   try {
     return await exportOnce(project, onProgress, signal, opts);
   } catch (e) {
@@ -262,7 +267,9 @@ export async function exportMp4(project, onProgress, signal, opts = {}) {
 
 async function exportOnce(project, onProgress, signal, opts = {}) {
   const width = opts.width ?? project.width, height = opts.height ?? project.height, fps = opts.fps ?? project.fps;
-  const duration = projectDuration(project);
+  // opts.from / opts.to (seconds): export only that part, e.g. to re-make just the stretch that changed.
+  const from = Math.max(0, +opts.from || 0);
+  const duration = Math.max(0, Math.min(projectDuration(project), opts.to ?? Infinity) - from);
   if (duration <= 0) throw new Error("Nothing to export — add a clip first.");
 
   const codec = opts.codec ?? "avc";
@@ -314,7 +321,8 @@ async function exportOnce(project, onProgress, signal, opts = {}) {
   const frames = Math.ceil(duration * fps);
   // The audio is mixed first and encoded alongside the video (a little ahead of it), so the file can be
   // written out as it goes instead of holding every video frame until the audio is ready.
-  let aenc = null, audioAt = 0, mix = null;
+  const a0 = Math.round(from * 48000);
+  let aenc = null, audioAt = a0, mix = null;
   if (audio) {
     mix = await mixAudio(project, 48000, 2);
     aenc = new AudioEncoder({ output: (chunk, meta) => muxer.addAudioChunk(chunk, meta), error: (e) => (encodeError = e) });
@@ -323,16 +331,16 @@ async function exportOnce(project, onProgress, signal, opts = {}) {
   const L = mix?.getChannelData(0), R = mix?.getChannelData(1);
   const encodeAudioUntil = (sec) => {
     if (!aenc) return;
-    const end = Math.min(mix.length, Math.ceil(sec * 48000));
+    const end = Math.min(mix.length, a0 + Math.ceil(Math.min(sec, duration) * 48000));
     const block = 4800;
     while (audioAt < end) {
-      const n = Math.min(block, mix.length - audioAt);
+      const n = Math.min(block, end - audioAt);
       const planar = new Float32Array(n * 2);
       planar.set(L.subarray(audioAt, audioAt + n), 0);
       planar.set(R.subarray(audioAt, audioAt + n), n);
       const data = new AudioData({
         format: "f32-planar", sampleRate: 48000, numberOfFrames: n, numberOfChannels: 2,
-        timestamp: Math.round((audioAt / 48000) * 1e6), data: planar,
+        timestamp: Math.round(((audioAt - a0) / 48000) * 1e6), data: planar,
       });
       aenc.encode(data);
       data.close();
@@ -341,16 +349,18 @@ async function exportOnce(project, onProgress, signal, opts = {}) {
   };
   const decoders = new Map(); // item id -> SegmentDecoder | null (null = seek fallback)
   const smooth = opts.smooth && opts.smooth.method !== "off" ? { ...opts.smooth, fps } : null;
+  // HTML layers are captured at the output size (a 540-wide draft captures a quarter of the pixels).
+  const htmlScale = Math.min(1, Math.max(width / project.width, height / project.height));
   renderLock.exporting = true;
   try {
     for (let i = 0; i < frames; i++) {
       if (signal?.aborted) throw new DOMException("Export cancelled", "AbortError");
       if (encodeError) throw encodeError;
       if (writeError) throw writeError;
-      const t = i / fps;
-      encodeAudioUntil(t + 1);
+      const t = from + i / fps;
+      encodeAudioUntil(i / fps + 1);
       if (queued > 96 * 2 ** 20) await writing; // the disk is behind: let it catch up
-      await prepareFrame(project, t, decoders, smooth, i + 1 < frames ? (i + 1) / fps : null);
+      await prepareFrame(project, t, decoders, smooth, i + 1 < frames ? from + (i + 1) / fps : null, htmlScale);
       drawFrame(ctx, project, t);
       if (encodeError || venc.state === "closed") throw encodeError || new Error("The video encoder stopped");
       const frame = new VideoFrame(canvas, { timestamp: Math.round((i * 1e6) / fps), duration: Math.round(1e6 / fps) });

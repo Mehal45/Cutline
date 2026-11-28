@@ -376,7 +376,7 @@ export function fxSettingsAt(item, lt) {
 }
 
 /** Source frame size of a drawable. */
-const sizeOf = (el, media) => el.getContext ? [el.width, el.height] : [el.displayWidth || el.videoWidth || el.naturalWidth || media.w, el.displayHeight || el.videoHeight || el.naturalHeight || media.h];
+const sizeOf = (el, media) => el.getContext || (typeof ImageBitmap !== "undefined" && el instanceof ImageBitmap) ? [el.width, el.height] : [el.displayWidth || el.videoWidth || el.naturalWidth || media.w, el.displayHeight || el.videoHeight || el.naturalHeight || media.h];
 
 /**
  * Draws a main-track clip or an overlay layer at its local time `lt`: keyframed transform and opacity,
