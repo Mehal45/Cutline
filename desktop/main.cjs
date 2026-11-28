@@ -15,8 +15,14 @@ setupHtmlClips();
 // Prints "PROGRESS 0.42" lines, then "DONE <path>" (exit 0) or "ERROR <message>" (exit 1). Runs beside an open
 // Cutline window: it uses its own settings folder, so it never touches the user's autosave, recents or prefs.
 const argVal = (name) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined; };
-const headless = process.argv.includes("--export") ? {
-  project: path.resolve(argVal("--export") || ""), out: path.resolve(argVal("--out") || ""), opts: (() => {
+// HyperFrames project -> Cutline project (and optionally straight to a video):
+//   Cutline --from-hyperframes <index.html> --save <project.cutline> [--audio <mix.wav>] [--out <video.mp4> --opts '{...}']
+const hfImport = process.argv.includes("--from-hyperframes") ? {
+  index: path.resolve(argVal("--from-hyperframes") || ""), save: argVal("--save") ? path.resolve(argVal("--save")) : null,
+  audio: process.argv.flatMap((a, i) => (a === "--audio" && process.argv[i + 1] ? [path.resolve(process.argv[i + 1])] : [])),
+} : null;
+const headless = process.argv.includes("--export") || hfImport ? {
+  project: path.resolve(argVal("--export") || hfImport?.save || ""), out: argVal("--out") ? path.resolve(argVal("--out")) : "", opts: (() => {
     try { return JSON.parse(argVal("--opts") || "{}"); } catch { return null; }
   })(),
 } : null;
@@ -140,9 +146,19 @@ ipcMain.handle("cutline:save", async (e, json, current, name) => {
   return target;
 });
 ipcMain.handle("cutline:open", async (e) => {
-  const r = await dialog.showOpenDialog(BrowserWindow.fromWebContents(e.sender), { title: "Open project", filters, properties: ["openFile"] });
+  const r = await dialog.showOpenDialog(BrowserWindow.fromWebContents(e.sender), {
+    title: "Open project", properties: ["openFile"],
+    filters: [{ name: "Cutline or HyperFrames project", extensions: ["cutline", "html"] }, ...filters, { name: "HyperFrames project (index.html)", extensions: ["html"] }],
+  });
   if (r.canceled || !r.filePaths[0]) return null;
-  return { path: r.filePaths[0], text: await fs.promises.readFile(r.filePaths[0], "utf8") };
+  const file = r.filePaths[0];
+  // A HyperFrames composition opens as a new (unsaved) Cutline project: footage and cut-outs native, the rest
+  // as HTML layers (desktop/hf-import.cjs).
+  if (/\.html?$/i.test(file)) {
+    const { importHyperframes } = require("./hf-import.cjs");
+    return { path: null, text: JSON.stringify(await importHyperframes(file)) };
+  }
+  return { path: file, text: await fs.promises.readFile(file, "utf8") };
 });
 // Projects opened from Explorer ("Open with Cutline", double-click) arrive as a command-line argument.
 const projectArg = (argv) => argv.slice(1).find((a) => /\.cutline$/i.test(a) && fs.existsSync(a)) || null;
@@ -432,7 +448,22 @@ async function runHeadless() {
 }
 
 if (headless) {
-  app.whenReady().then(() => { protocol.handle("cutline-file", serveMedia); runHeadless().catch((e) => { process.stdout.write("ERROR " + e.message + "\n"); app.exit(1); }); });
+  app.whenReady().then(async () => {
+    protocol.handle("cutline-file", serveMedia);
+    try {
+      if (hfImport) {
+        const say = (line) => process.stdout.write(line + "\n");
+        if (!hfImport.save) throw new Error("--save <project.cutline> is required");
+        const { importHyperframes } = require("./hf-import.cjs");
+        const doc = await importHyperframes(hfImport.index, { audio: hfImport.audio }, say);
+        await fs.promises.mkdir(path.dirname(hfImport.save), { recursive: true });
+        await fs.promises.writeFile(hfImport.save, JSON.stringify(doc));
+        say("SAVED " + hfImport.save);
+        if (!headless.out) return app.exit(0);
+      }
+      await runHeadless();
+    } catch (e) { process.stdout.write("ERROR " + (e?.message || e) + "\n"); process.stderr.write(String(e?.stack || "") + "\n"); app.exit(1); }
+  });
   app.on("window-all-closed", () => {});
 } else if (!app.requestSingleInstanceLock()) app.quit();
 else {

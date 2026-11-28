@@ -8,6 +8,7 @@ export const canUseHtmlClips = () => !!desktop?.html;
 const handles = new Map(); // file path -> Promise<{ id, width, height, duration }>
 const cache = new Map();   // `${path}|${frame}` -> ImageBitmap (most recent last)
 const CACHE_MAX = 90;
+const inflight = new Map(); // key -> Promise<ImageBitmap>
 const STEP = 120;          // frames are keyed to 1/120 s
 
 /** media.layer = { hide, drop } (see desktop/html-clip.cjs): one page can feed several differently-filtered clips. */
@@ -38,6 +39,13 @@ export async function htmlFrameAt(media, t) {
   const key = `${layerKey(media)}|${Math.round(t * STEP)}`;
   const hit = cache.get(key);
   if (hit) { cache.delete(key); cache.set(key, hit); return hit; }
+  if (inflight.has(key)) return inflight.get(key); // already being fetched (e.g. prefetched by export)
+  const job = fetchFrame(media, t, key).finally(() => inflight.delete(key));
+  inflight.set(key, job);
+  return job;
+}
+
+async function fetchFrame(media, t, key) {
   const h = await openHtml(media);
   const f = await desktop.html.frame(h.id, Math.round(t * STEP) / STEP);
   const data = new Uint8ClampedArray(f.data.buffer, f.data.byteOffset, f.data.byteLength);

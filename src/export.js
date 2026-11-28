@@ -169,16 +169,18 @@ function keepPicture(id, src) {
  * Picks (or makes) the picture each video shows at export time t. With `smooth` = { method, blur, fps }, frames
  * that fall between two real frames are interpolated, and `blur` (0..1 of a frame) adds motion blur.
  */
-async function prepareFrame(project, t, decoders, smooth) {
+async function prepareFrame(project, t, decoders, smooth, nextT = null) {
   const visible = visibleSources(project, t);
   const live = new Set(visible.flatMap((c) => [c.item.id, c.item.id + "#matte", c.item.id + "#alpha"]));
   for (const [id, dec] of decoders) {
     if (!live.has(id)) { dec?.close(); decoders.delete(id); exportFrames.delete(id); }
   }
+  // HTML layers are drawn by their own pages: ask all of them at once, while the videos decode.
+  const htmlJobs = visible.filter((c) => c.media?.kind === "html").map((c) => htmlFrameAt(c.media, c.sourceTime).then((b) => [c.item.id, b]));
   for (const c of visible) {
     const media = c.media;
     if (!media || media.kind === "audio") continue;
-    if (media.kind === "html") { exportFrames.set(c.item.id, await htmlFrameAt(media, c.sourceTime)); continue; }
+    if (media.kind === "html") continue;
     if (media.kind !== "video") { await seekClipElement(c.item, media, 0); continue; }
     if (!decoders.has(c.item.id)) {
       const d = await demux(media);
@@ -237,6 +239,9 @@ async function prepareFrame(project, t, decoders, smooth) {
       if (mf) exportFrames.set(mk, mf); else exportFrames.delete(mk);
     }
   }
+  for (const [id, b] of await Promise.all(htmlJobs)) exportFrames.set(id, b);
+  // Start the next frame's HTML pictures now; they're ready by the time this frame is encoded.
+  if (nextT != null) for (const c of visibleSources(project, nextT)) if (c.media?.kind === "html") htmlFrameAt(c.media, c.sourceTime).catch(() => {});
 }
 
 /**
@@ -345,7 +350,7 @@ async function exportOnce(project, onProgress, signal, opts = {}) {
       const t = i / fps;
       encodeAudioUntil(t + 1);
       if (queued > 96 * 2 ** 20) await writing; // the disk is behind: let it catch up
-      await prepareFrame(project, t, decoders, smooth);
+      await prepareFrame(project, t, decoders, smooth, i + 1 < frames ? (i + 1) / fps : null);
       drawFrame(ctx, project, t);
       if (encodeError || venc.state === "closed") throw encodeError || new Error("The video encoder stopped");
       const frame = new VideoFrame(canvas, { timestamp: Math.round((i * 1e6) / fps), duration: Math.round(1e6 / fps) });

@@ -145,17 +145,28 @@ async function frame(id, t) {
     const img = await c.win.webContents.capturePage();
     const { width, height } = img.getSize();
     const bgra = img.toBitmap(); // premultiplied BGRA
+    // To straight-alpha RGBA, a whole pixel at a time: clear and solid pixels only swap R and B.
     const out = Buffer.allocUnsafe(bgra.length);
-    for (let i = 0; i < bgra.length; i += 4) {
-      const a = bgra[i + 3];
-      if (a === 0) { out[i] = out[i + 1] = out[i + 2] = out[i + 3] = 0; continue; }
-      const k = a === 255 ? 1 : 255 / a;
-      out[i] = Math.min(255, bgra[i + 2] * k); out[i + 1] = Math.min(255, bgra[i + 1] * k); out[i + 2] = Math.min(255, bgra[i] * k); out[i + 3] = a;
+    const src = new Uint32Array(bgra.buffer, bgra.byteOffset, bgra.length >> 2), dst = new Uint32Array(out.buffer, out.byteOffset, out.length >> 2);
+    for (let i = 0; i < src.length; i++) {
+      const v = src[i], a = v >>> 24;
+      if (a === 0) { dst[i] = 0; continue; }
+      if (a === 255) { dst[i] = (v & 0xff00ff00) | ((v >>> 16) & 0xff) | ((v & 0xff) << 16); continue; }
+      const k = 255 / a;
+      const r = Math.min(255, ((v >>> 16) & 0xff) * k), g = Math.min(255, ((v >>> 8) & 0xff) * k), bl = Math.min(255, (v & 0xff) * k);
+      dst[i] = ((a << 24) | (bl << 16) | (g << 8) | r) >>> 0;
     }
     return { width, height, data: out };
   });
   c.busy = run.catch(() => {});
   return run;
+}
+
+/** Runs an expression in an open composition's page and returns its (JSON-able) value. */
+function evaluate(id, expr) {
+  const c = clips.get(id);
+  if (!c) throw new Error("HTML clip not open");
+  return c.win.webContents.executeJavaScript(expr);
 }
 
 function close(id) {
@@ -172,4 +183,4 @@ function setupHtmlClips() {
   ipcMain.handle("cutline:html-close", (_e, id) => close(id));
 }
 
-module.exports = { setupHtmlClips, openHtmlClip: open, htmlClipFrame: frame, closeHtmlClip: close };
+module.exports = { setupHtmlClips, openHtmlClip: open, htmlClipFrame: frame, closeHtmlClip: close, htmlClipEval: evaluate };
