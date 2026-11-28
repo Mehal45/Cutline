@@ -7,6 +7,8 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { Readable } = require("node:stream");
 const { setupUpdates } = require("./updater.cjs");
+const { setupHtmlClips } = require("./html-clip.cjs");
+setupHtmlClips();
 
 // Headless export (no window, for scripts / the Cutline MCP):
 //   Cutline --export <project.cutline> --out <video.mp4> [--opts '{"fps":60,"quality":"max",...}']  (opts.frame = seconds -> one PNG)

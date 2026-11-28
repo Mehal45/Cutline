@@ -54,6 +54,12 @@ contextBridge.exposeInMainWorld("cutlineDesktop", {
     done: (err) => ipcRenderer.send("cutline:headless-done", err || null),
   },
   /** In-app updates from GitHub Releases (see desktop/updater.cjs). */
+  /** HTML clips (HyperFrames compositions): open one, get its picture at a time, close it. */
+  html: {
+    open: (path) => ipcRenderer.invoke("cutline:html-open", path),
+    frame: (id, t) => ipcRenderer.invoke("cutline:html-frame", id, t),
+    close: (id) => ipcRenderer.invoke("cutline:html-close", id),
+  },
   updates: {
     check: () => ipcRenderer.invoke("updates:check"),
     download: () => ipcRenderer.invoke("updates:download"),

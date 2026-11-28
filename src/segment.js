@@ -104,3 +104,37 @@ export function cutoutFrame(item, el, sw, sh) {
     return null;
   }
 }
+
+// ---------------- matte cut-outs ----------------
+// item.cutout = { mode: "matte", mediaId }: the person's shape comes from a black-and-white mask video (white =
+// keep), e.g. the alpha of a HyperFrames / professional cut-out, instead of the built-in model. Same edges as
+// the tool that made the mask, frame for frame.
+const matteCache = new Map(); // item id -> { key, canvas }
+let matteWork = null;
+
+/** The picture `el` with everything outside the mask `matte` made transparent (null when no mask frame yet). */
+export function matteCutout(item, el, matte, sw, sh) {
+  if (!matte) return null;
+  const mw = matte.displayWidth || matte.videoWidth || matte.width, mh = matte.displayHeight || matte.videoHeight || matte.height;
+  if (!mw || !mh) return null;
+  const key = frameKey(el) + "|" + frameKey(matte) + ":" + sw + "x" + sh + ":" + (item.cutout?.invert ? 1 : 0);
+  const entry = matteCache.get(item.id);
+  if (entry?.key === key) return entry.canvas;
+  // Mask brightness -> alpha.
+  if (!matteWork || matteWork.canvas.width !== mw || matteWork.canvas.height !== mh) matteWork = new OffscreenCanvas(mw, mh).getContext("2d", { willReadFrequently: true });
+  matteWork.globalCompositeOperation = "copy";
+  matteWork.drawImage(matte, 0, 0);
+  const img = matteWork.getImageData(0, 0, mw, mh), d = img.data;
+  const inv = !!item.cutout?.invert;
+  for (let i = 0; i < d.length; i += 4) { const a = inv ? 255 - d[i + 1] : d[i + 1]; d[i] = d[i + 1] = d[i + 2] = 255; d[i + 3] = a; }
+  matteWork.putImageData(img, 0, 0);
+  const out = entry?.canvas && entry.canvas.width === sw && entry.canvas.height === sh ? entry.canvas : new OffscreenCanvas(sw, sh);
+  const octx = out.getContext("2d");
+  octx.globalCompositeOperation = "copy";
+  octx.drawImage(el, 0, 0, sw, sh);
+  octx.globalCompositeOperation = "destination-in";
+  octx.drawImage(matteWork.canvas, 0, 0, sw, sh);
+  octx.globalCompositeOperation = "source-over";
+  matteCache.set(item.id, { key, canvas: out });
+  return out;
+}

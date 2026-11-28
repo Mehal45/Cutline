@@ -5,8 +5,9 @@ import { layoutMain, getState } from "./store.js";
 import { proxySrc } from "./proxy.js";
 import { valueAt, propAt } from "./keyframes.js";
 import { applyFx, hasFx, ADJUST } from "./fx.js";
-import { cutoutFrame, cutoutReady } from "./segment.js";
+import { cutoutFrame, cutoutReady, matteCutout } from "./segment.js";
 import { tiltLayer } from "./tilt.js";
+import { htmlPreviewFrame } from "./html-clip.js";
 import { needsLiveRoute, routeLive, isRouted } from "./audiofx.js";
 import { levelFor } from "./media-audio.js";
 import { meanSpeed, sourceAt, rateAt } from "./speed.js";
@@ -71,6 +72,30 @@ export const renderLock = { exporting: false };
 
 /** segId -> VideoFrame supplied by the exporter's decoders (used instead of <video>). */
 export const exportFrames = new Map();
+
+/**
+ * The mask frame for a matte cut-out (item.cutout = { mode: "matte", mediaId }), at the same source time as the
+ * clip. Export decodes it exactly (exportFrames "<id>#matte"); the preview keeps a hidden player in step.
+ */
+function matteFor(project, item, lt) {
+  const exact = exportFrames.get(item.id + "#matte");
+  if (exact) return exact;
+  const media = project.media[item.cutout.mediaId];
+  if (!media) return null;
+  const el = elementFor({ id: item.id + "#matte", mediaId: media.id }, media);
+  if (!(el instanceof HTMLVideoElement)) return null;
+  const want = sourceAt(item, lt);
+  if (!el.seeking && Math.abs(el.currentTime - want) > 1 / 60) seekTo(el, want);
+  if (el.readyState < 2 || el.seeking) { frameStatus.loading = true; return null; }
+  return el;
+}
+
+/** Live preview of an HTML clip: the newest picture the desktop app has made for it. */
+function htmlPreview(item, media, lt) {
+  const r = htmlPreviewFrame(item, media, sourceAt(item, lt));
+  if (r.loading) frameStatus.loading = true;
+  return r.frame;
+}
 
 /** Seeks one clip's <video> element exactly (export fallback for files WebCodecs can't decode). */
 export function seekClipElement(seg, media, time) {
@@ -363,7 +388,7 @@ function drawVisual(ctx, project, item, lt, W, H) {
   if (!media || media.kind === "audio") return;
   // During export a decoded VideoFrame may stand in for the <video> element.
   const el = media.kind === "compound" ? renderCompound(project, item, media, sourceAt(item, lt), W, H)
-    : exportFrames.get(item.id) || elementFor(item, media);
+    : exportFrames.get(item.id) || (media.kind === "html" ? htmlPreview(item, media, lt) : elementFor(item, media));
   if (!el) return;
   if (el instanceof HTMLVideoElement && el.readyState < 2) frameStatus.loading = true; // still opening the file
   const [sw, sh] = sizeOf(el, media);
@@ -374,7 +399,8 @@ function drawVisual(ctx, project, item, lt, W, H) {
   const crop = (!renderLock.exporting && getState().cropping?.id === item.id ? null : item.crop) || NO_CROP;
   const fit = Math.min(W / sw, H / sh);
   const fx = fxSettingsAt(item, lt);
-  const src = (item.cutout?.mode && cutoutFrame(item, el, sw, sh)) || el;
+  const src = (item.cutout?.mode === "matte" ? matteCutout(item, el, matteFor(project, item, lt), sw, sh)
+    : item.cutout?.mode && cutoutFrame(item, el, sw, sh)) || el;
   // 3D tilt (degrees, keyframeable): the item is drawn flat on its own layer, then tilted on the GPU.
   const tiltX = valueAt(item, "tiltX", lt, item.tiltX || 0), tiltY = valueAt(item, "tiltY", lt, item.tiltY || 0);
   const tilted = Math.abs(tiltX) > 0.01 || Math.abs(tiltY) > 0.01;
@@ -870,12 +896,14 @@ export function drawFrame(ctx, project, t, opts = {}) {
   const texts = hidden("text") ? [] : [...project.texts].sort((a, b) => (a.track ?? 0) - (b.track ?? 0));
   // "Behind the person" texts (text.behind): drawn over the picture, then the person (cut out of the main clip)
   // is drawn again on top, so the words sit between the background and the speaker.
-  const canBehind = !transition && clips[0] && !hidden("main") && cutoutReady(); // model not loaded yet: texts simply draw on top
+  const matte = clips[0]?.seg.personMatte; // { mediaId }: a mask video of the speaker (better edges than the model)
+  const canBehind = !transition && clips[0] && !hidden("main") && (matte || cutoutReady()); // model not loaded yet: texts simply draw on top
   const behind = canBehind ? texts.filter((x) => x.behind && t >= x.start && t < x.start + x.dur) : [];
   if (behind.length) {
     for (const item of behind) drawText(ctx, item, t, W, H);
     const seg = clips[0].seg;
-    drawVisual(ctx, project, { ...seg, cutout: { mode: "person", feather: seg.cutout?.feather ?? 2 }, shadow: null, border: null }, clips[0].local, W, H);
+    const cutout = matte ? { mode: "matte", mediaId: matte.mediaId } : { mode: "person", feather: seg.cutout?.feather ?? 2 };
+    drawVisual(ctx, project, { ...seg, cutout, shadow: null, border: null }, clips[0].local, W, H);
   }
   for (const item of texts) if (!behind.includes(item)) drawText(ctx, item, t, W, H);
 }
@@ -1200,6 +1228,7 @@ function syncInto(project, t, playing, active, waits, outer) {
     const frozen = t < c.seg.start || t >= c.seg.start + c.seg.dur;
     const muted = outer.muted || !playing || frozen || clips.length > 1 && c !== clips[0] || !!c.seg.mute || !!project.trackState?.main?.muted;
     if (media.kind === "compound") { nested(c.seg, c.local, c.sourceTime, media, muted, frozen); continue; }
+    if (media.kind === "html") continue; // drawn from pictures the desktop app makes
     const el = elementFor(c.seg, media);
     if (!(el instanceof HTMLMediaElement)) {
       if (!el.complete) waits.push(new Promise((r) => (el.onload = r)));
@@ -1215,6 +1244,7 @@ function syncInto(project, t, playing, active, waits, outer) {
       const lane = list === project.overlays ? "overlay" : "audio";
       const muted = outer.muted || !playing || !!o.item.mute || !!project.trackState?.[`${lane}:${o.item.track ?? 0}`]?.muted;
       if (media.kind === "compound") { nested(o.item, o.local, o.sourceTime, media, muted, false); continue; }
+      if (media.kind === "html") continue;
       const el = elementFor(o.item, media);
       if (!(el instanceof HTMLMediaElement)) {
         if (!el.complete) waits.push(new Promise((r) => (el.onload = r)));
@@ -1238,7 +1268,7 @@ function prerollUpcoming(project, t, active) {
   for (const item of soon) {
     if (active.has(item.id)) continue;
     const media = project.media[item.mediaId];
-    if (!media || media.kind === "image" || media.kind === "compound") continue;
+    if (!media || media.kind === "image" || media.kind === "compound" || media.kind === "html") continue;
     const el = elementFor(item, media);
     if (!(el instanceof HTMLMediaElement) || !el.paused || el.seeking) continue;
     const start = sourceAt(item, 0);

@@ -1,4 +1,5 @@
 // Editing commands shared by buttons, keyboard shortcuts and the preview overlay.
+import { canUseHtmlClips, openHtml } from "./html-clip.js";
 import {
   getState, setState, edit, editLive, uid, layoutMain, projectDuration, removeMain, defaultTextStyle, LANES, findItem, freeTrack,
   compactTracks,
@@ -63,7 +64,8 @@ export const newClip = (mediaId, duration) => ({
   transform: { x: 0.5, y: 0.5, scale: 1, rotation: 0 },
 });
 
-const kindOf = (file) => file.type.startsWith("image") ? "image"
+const kindOf = (file) => /\.html?$/i.test(file.name) ? (canUseHtmlClips() ? "html" : null)
+  : file.type.startsWith("image") ? "image"
   : file.type.startsWith("video") ? "video"
   : file.type.startsWith("audio") ? "audio"
   : /\.(mp4|mov|m4v|webm|mkv)$/i.test(file.name) ? "video"
@@ -113,7 +115,10 @@ export async function importFiles(files, { addToTimeline = false } = {}) {
     const kind = kindOf(file);
     if (!kind) continue;
     const url = URL.createObjectURL(file);
-    const meta = await probe(kind, url);
+    // An HTML clip (HyperFrames composition): the desktop app opens it to learn its size and length.
+    const meta = kind === "html" ? await openHtml({ path: window.cutlineDesktop.pathFor(file) })
+      .then((h) => ({ duration: h.duration, w: h.width, h: h.height }), (e) => { toast(String(e?.message || e), 8000); return null; })
+      : await probe(kind, url);
     if (!meta) { toast(kind === "video" ? `${file.name}: ${CANT_PLAY}` : `Couldn't read ${file.name}`, 8000); warned = true; continue; }
     if (meta.noPicture) { toast(`${file.name}: ${CANT_PLAY}`, 8000); warned = true; }
     const id = uid();
@@ -151,7 +156,8 @@ export async function importPaths(paths) {
     const kind = kindOf({ type: "", name });
     if (!kind) { missing.push(path); continue; }
     const url = desktop.fileUrl(path);
-    const meta = await probe(kind, url);
+    const meta = kind === "html" ? await openHtml({ path }).then((h) => ({ duration: h.duration, w: h.width, h: h.height }), () => null)
+      : await probe(kind, url);
     if (!meta) { missing.push(path); continue; }
     const id = uid();
     const file = { name, type: "", arrayBuffer: () => fetch(url).then((r) => { if (!r.ok) throw new Error("missing"); return r.arrayBuffer(); }) };

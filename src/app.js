@@ -310,7 +310,7 @@ function MediaTab() {
       onDragLeave=${() => setDrag(false)}
       onDrop=${(e) => { if (!e.dataTransfer.files.length) return; e.preventDefault(); setDrag(false); importFiles([...e.dataTransfer.files]); }}>
     <button class="import-btn" onClick=${() => input.current.click()}><${Icon} n="plus" /> Import</button>
-    <input ref=${input} type="file" multiple accept="video/*,image/*,audio/*" hidden
+    <input ref=${input} type="file" multiple accept="video/*,image/*,audio/*,.html,.htm" hidden
       onChange=${(e) => { importFiles([...e.target.files]); e.target.value = ""; }} />
     ${!items.length && html`<div class="drop-hint"><${Icon} n="upload" size=${28} /><span>Drag and drop videos, photos and audio here</span></div>`}
     <div class="media-grid">
@@ -1075,7 +1075,7 @@ function App() {
     <${Timeline} />`}
     <${UpdateBar} />
     <${Toast} />
-    <input id="import-any" type="file" multiple accept="video/*,image/*,audio/*" hidden
+    <input id="import-any" type="file" multiple accept="video/*,image/*,audio/*,.html,.htm" hidden
       onChange=${(e) => { importFiles([...e.target.files]); e.target.value = ""; }} />
     ${dialog === "captions" && html`<${CaptionsDialog} onClose=${() => setDialog(null)} />`}
     ${dialog === "export" && html`<${ExportDialog} onClose=${() => setDialog(null)} />`}

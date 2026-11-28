@@ -1,5 +1,6 @@
 // Offline audio mix + frame-by-frame MP4 export with WebCodecs.
 import { Muxer, ArrayBufferTarget, StreamTarget } from "mp4-muxer";
+import { htmlFrameAt } from "./html-clip.js";
 import { layoutMain, projectDuration } from "./store.js";
 import {
   drawFrame, renderLock, clipSpeed, activeClips, activeOverlays, exportFrames, seekClipElement, volumeAt, textSounds, visibleSources, compoundView,
@@ -170,13 +171,14 @@ function keepPicture(id, src) {
  */
 async function prepareFrame(project, t, decoders, smooth) {
   const visible = visibleSources(project, t);
-  const live = new Set(visible.map((c) => c.item.id));
+  const live = new Set(visible.flatMap((c) => [c.item.id, c.item.id + "#matte"]));
   for (const [id, dec] of decoders) {
     if (!live.has(id)) { dec?.close(); decoders.delete(id); exportFrames.delete(id); }
   }
   for (const c of visible) {
     const media = c.media;
     if (!media || media.kind === "audio") continue;
+    if (media.kind === "html") { exportFrames.set(c.item.id, await htmlFrameAt(media, c.sourceTime)); continue; }
     if (media.kind !== "video") { await seekClipElement(c.item, media, 0); continue; }
     if (!decoders.has(c.item.id)) {
       const d = await demux(media);
@@ -216,6 +218,16 @@ async function prepareFrame(project, t, decoders, smooth) {
       exportFrames.delete(c.item.id);
       await seekClipElement(c.item, media, c.sourceTime);
     }
+    // A mask video for this clip (matte cut-out, or the speaker's mask for texts behind the person).
+    const matteId = c.item.cutout?.mode === "matte" ? c.item.cutout.mediaId : c.item.personMatte?.mediaId;
+    const matte = matteId && project.media[matteId];
+    if (matte) {
+      const mk = c.item.id + "#matte";
+      if (!decoders.has(mk)) { const d = await demux(matte); decoders.set(mk, d ? new SegmentDecoder(d, c.sourceTime) : null); }
+      const md = decoders.get(mk);
+      const mf = md && await md.frameAt(c.sourceTime).catch(() => null);
+      if (mf) exportFrames.set(mk, mf); else exportFrames.delete(mk);
+    }
   }
 }
 
@@ -251,7 +263,9 @@ async function exportOnce(project, onProgress, signal, opts = {}) {
     if (codec === "avc") throw new Error("This browser cannot encode H.264 video. Try Chrome or Edge.");
     throw new Error(`This computer can't encode ${VIDEO_CODECS[codec].label.split(" (")[0]} at ${width}×${height}. Pick H.264 or a smaller size.`);
   }
-  const usesCutout = [...project.main, ...(project.overlays || [])].some((x) => x.cutout?.mode) || (project.texts || []).some((x) => x.behind);
+  // The built-in person model is needed only where no mask video is given.
+  const usesCutout = [...project.main, ...(project.overlays || [])].some((x) => x.cutout?.mode === "person")
+    || ((project.texts || []).some((x) => x.behind) && !project.main.every((x) => x.personMatte));
   if (usesCutout && !(await loadCutout())) throw new Error("Background removal couldn't load (check your internet connection).");
   const audio = await pickAudioCodec(48000, 2);
   // Desktop: the file is written to disk as it's made (opts.sink), so long or high-bitrate videos never have

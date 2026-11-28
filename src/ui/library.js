@@ -150,7 +150,7 @@ export function MediaKitsTab() {
   return html`<div>
     <b class="lib-title">My kits</b>
     <p class="muted">A kit is the set of music, sound effects and clips you use in every video. One click adds them all to the library.</p>
-    <input ref=${picker} type="file" multiple accept="video/*,image/*,audio/*" hidden onChange=${async (e) => {
+    <input ref=${picker} type="file" multiple accept="video/*,image/*,audio/*,.html,.htm" hidden onChange=${async (e) => {
       const files = filesFromPicker(e.target.files); e.target.value = "";
       if (pickFor.current === "new") {
         if (!files.length) return;
