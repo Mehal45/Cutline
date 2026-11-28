@@ -15,17 +15,31 @@ import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const APP_BIN = "/Applications/Cutline.app/Contents/MacOS/Cutline";
+const WIN = process.platform === "win32";
+// The installed app (macOS: /Applications; Windows: the per-user install from Cutline-Setup.exe).
+const APP_BIN = WIN ? path.join(process.env.LOCALAPPDATA || "", "Programs", "Cutline", "Cutline.exe") : "/Applications/Cutline.app/Contents/MacOS/Cutline";
+const APP_ASAR = WIN ? path.join(process.env.LOCALAPPDATA || "", "Programs", "Cutline", "resources", "app.asar") : "/Applications/Cutline.app/Contents/Resources/app.asar";
+const REPO_ELECTRON = WIN ? path.join(REPO, "node_modules", "electron", "dist", "electron.exe") : path.join(REPO, "node_modules", ".bin", "electron");
 
-/** How to start Cutline headless: CUTLINE_BIN, else the installed app if it knows --export, else this repo's Electron. */
-function cutlineCommand() {
+/** True when the installed app has a feature (an IPC channel or flag name found in its code). */
+function appHas(feature) {
+  try { return fs.readFileSync(APP_ASAR, "latin1").includes(feature); } catch { return false; }
+}
+
+/**
+ * How to start Cutline headless: CUTLINE_BIN, else the installed app if it has what's asked (`needs`, e.g. HTML
+ * clips), else this repo's Electron (the newest code).
+ */
+function cutlineCommand(needs = "cutline:headless-job") {
   if (process.env.CUTLINE_BIN) return { cmd: process.env.CUTLINE_BIN, args: [] };
-  try {
-    const main = fs.readFileSync("/Applications/Cutline.app/Contents/Resources/app.asar", "latin1");
-    if (main.includes("cutline:headless-job")) return { cmd: APP_BIN, args: [] };
-  } catch { /* not installed or unreadable */ }
-  const electron = path.join(REPO, "node_modules", ".bin", "electron");
-  return { cmd: electron, args: [REPO] };
+  if (fs.existsSync(APP_BIN) && appHas(needs)) return { cmd: APP_BIN, args: [] };
+  return { cmd: REPO_ELECTRON, args: [REPO] };
+}
+
+/** A smaller JPEG copy of a PNG for returning as an image (sips on macOS, ffmpeg elsewhere). */
+function previewJpeg(file, width, out) {
+  if (process.platform === "darwin") execFileSync("sips", ["-s", "format", "jpeg", "-Z", String(width), file, "--out", out], { stdio: "ignore" });
+  else execFileSync("ffmpeg", ["-v", "error", "-y", "-i", file, "-vf", `scale='min(${width},iw)':-2`, "-q:v", "3", out], { stdio: "ignore" });
 }
 
 const uid = () => randomBytes(4).toString("hex");
@@ -83,13 +97,17 @@ function probe(file) {
 
 // ---------------- headless runs ----------------
 const jobs = new Map();
-function runCutline(projectFile, out, opts) {
-  const { cmd, args } = cutlineCommand();
+function runCutline(projectFile, out, opts, extraArgs = null) {
+  // Projects with HTML clips need a Cutline that has them.
+  let needs = "cutline:headless-job";
+  try { if (!extraArgs && Object.values(load(projectFile).media).some((m) => m.kind === "html")) needs = "cutline:html-open"; } catch { /* Cutline reports it */ }
+  const { cmd, args } = cutlineCommand(extraArgs ? "--from-hyperframes" : needs);
   const id = uid();
   const job = { id, out, status: "running", progress: 0, error: null, started: Date.now(), log: "" };
   jobs.set(id, job);
   job.done = new Promise((resolve) => {
-    const ch = spawn(cmd, [...args, "--export", abs(projectFile), "--out", abs(out), "--opts", JSON.stringify(opts || {})], { stdio: ["ignore", "pipe", "pipe"] });
+    const argv = extraArgs || ["--export", abs(projectFile), "--out", abs(out), "--opts", JSON.stringify(opts || {})];
+    const ch = spawn(cmd, [...args, ...argv], { stdio: ["ignore", "pipe", "pipe"] });
     let buf = "";
     ch.stdout.on("data", (d) => {
       buf += d;
@@ -97,7 +115,8 @@ function runCutline(projectFile, out, opts) {
       while ((n = buf.indexOf("\n")) >= 0) {
         const line = buf.slice(0, n); buf = buf.slice(n + 1);
         if (line.startsWith("PROGRESS ")) job.progress = +line.slice(9);
-        else if (line.startsWith("DONE ")) { job.status = "done"; job.progress = 1; }
+        else if (line.startsWith("DONE ") || (extraArgs && !out && line.startsWith("SAVED "))) { job.status = "done"; job.progress = 1; }
+        else if (line.startsWith("IMPORTED ")) job.imported = line.slice(9);
         else if (line.startsWith("ERROR ")) { job.status = "error"; job.error = line.slice(6); }
       }
     });
@@ -341,7 +360,7 @@ server.registerTool("render_frame", {
   await job.done;
   if (job.status !== "done") throw new Error(job.error || "frame render failed");
   const prev = path.join(os.tmpdir(), `cutline-prev-${uid()}.jpg`);
-  execFileSync("sips", ["-s", "format", "jpeg", "-Z", String(width), file, "--out", prev], { stdio: "ignore" });
+  previewJpeg(file, width, prev);
   const img = fs.readFileSync(prev).toString("base64");
   fs.rmSync(prev, { force: true });
   if (!out) fs.rmSync(file, { force: true });
@@ -350,7 +369,8 @@ server.registerTool("render_frame", {
 
 server.registerTool("export", {
   description: "Export the project to MP4 in the background (no window). Returns a jobId; poll export_status. " +
-    "opts: fps, res (short side, e.g. 1080 / 1440 / 2160) or width+height, codec avc|hevc|av1|vp9, quality max|high|standard|small or customKbps, encoder hardware|software, smooth {method,blur}.",
+    "opts: fps, res (short side, e.g. 1080 / 1440 / 2160) or width+height, codec avc|hevc|av1|vp9, quality max|high|standard|small or customKbps, encoder hardware|software, smooth {method,blur}, " +
+    "draft: true (half size, small file: a quick review copy), from / to (seconds: export only that part, e.g. the stretch that changed).",
   inputSchema: { project: P, out: z.string(), opts: any.optional() },
 }, async ({ project, out, opts }) => {
   const job = runCutline(project, abs(out), opts || {});
@@ -364,15 +384,52 @@ server.registerTool("export_status", {
   const job = jobs.get(jobId);
   if (!job) throw new Error("Unknown job " + jobId);
   if (wait && job.status === "running") await Promise.race([job.done, new Promise((r) => setTimeout(r, timeout * 1000))]);
-  return ok({ jobId, status: job.status, progress: +job.progress.toFixed(3), out: job.out, error: job.error,
+  return ok({ jobId, status: job.status, progress: +job.progress.toFixed(3), out: job.out, error: job.error, ...(job.imported ? { imported: job.imported } : {}),
     seconds: +(job.seconds ?? (Date.now() - job.started) / 1000).toFixed(1) });
+});
+
+server.registerTool("import_hyperframes", {
+  description: "Turn a HyperFrames project (its index.html) into a Cutline project that exports much faster than a HyperFrames render: " +
+    "full-frame footage and transparent WebM cut-outs play natively (their camera moves read from the page every frame); everything else " +
+    "(text, cards, captions, small videos) stays HyperFrames, as HTML layers behind / in front of the cut-out. audio: extra sound file(s) " +
+    "laid from 0 s (e.g. a finished mix). Pass out (and opts) to export straight away. Returns a jobId; poll export_status.",
+  inputSchema: { index: z.string().describe("Path to the HyperFrames index.html"), project: P, audio: z.array(z.string()).optional(), out: z.string().optional(), opts: any.optional() },
+}, async ({ index, project, audio, out, opts }) => {
+  const argv = ["--from-hyperframes", abs(index), "--save", abs(project), ...(audio || []).flatMap((a) => ["--audio", abs(a)]),
+    ...(out ? ["--out", abs(out), "--opts", JSON.stringify(opts || {})] : [])];
+  const job = runCutline(project, out ? abs(out) : null, opts, argv);
+  return ok({ jobId: job.id, project: abs(project), out: out ? abs(out) : null });
+});
+
+server.registerTool("add_html_clip", {
+  description: "Add a HyperFrames composition (an .html file) as a layer: Cutline seeks it frame by frame with the HyperFrames runtime and draws it " +
+    "with its transparency. filter {hide: [css selectors], drop: [element ids]} uses one part of a bigger page (hidden elements keep animating " +
+    "but don't paint; dropped videos are never decoded). Desktop app only.",
+  inputSchema: { project: P, file: z.string(), start: z.number().default(0), dur: z.number().optional(), layer: z.number().default(0).describe("Overlay track number"),
+    filter: z.object({ hide: z.array(z.string()).optional(), drop: z.array(z.string()).optional() }).optional() },
+}, async ({ project, file, start, dur, layer, filter }) => {
+  const p = load(project), f = abs(file);
+  const html = fs.readFileSync(f, "utf8");
+  const rootTag = /<[^>]*data-composition-id[^>]*>/i.exec(html)?.[0] || "";
+  const attr = (a, d) => { const m = new RegExp(a + '="([0-9.]+)"').exec(rootTag); return m ? +m[1] : d; };
+  const m = { id: "m" + uid(), name: path.basename(f), kind: "html", path: f, size: fs.statSync(f).size,
+    duration: attr("data-duration", 10), w: attr("data-width", p.width), h: attr("data-height", p.height), ...(filter ? { layer: filter } : {}) };
+  p.media[m.id] = m;
+  const item = { id: "c" + uid(), mediaId: m.id, in: 0, dur: dur ?? m.duration, start, track: layer, anim: NO_ANIM, transform: { x: 0.5, y: 0.5, scale: 1, rotation: 0 } };
+  p.overlays.push(item);
+  save(project, p);
+  return ok({ mediaId: m.id, id: item.id, duration: m.duration, w: m.w, h: m.h });
 });
 
 server.registerTool("open_in_cutline", {
   description: "Open the project in the Cutline editor so the user can see and change it.",
   inputSchema: { project: P },
 }, async ({ project }) => {
-  execFileSync("open", ["-a", "Cutline", abs(project)]);
+  if (process.platform === "darwin") execFileSync("open", ["-a", "Cutline", abs(project)]);
+  else {
+    const { cmd, args } = fs.existsSync(APP_BIN) ? { cmd: APP_BIN, args: [] } : { cmd: REPO_ELECTRON, args: [REPO] };
+    spawn(cmd, [...args, abs(project)], { detached: true, stdio: "ignore" }).unref();
+  }
   return ok("opened " + abs(project));
 });
 
