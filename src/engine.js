@@ -461,6 +461,9 @@ function drawVisual(ctx, project, item, lt, W, H) {
     target.globalAlpha = a.alpha * tr.opacity;
     if (item.blend && item.blend !== "normal") target.globalCompositeOperation = BLEND_MODES[item.blend]?.[1] || "source-over";
   }
+  // Blur (item.blur, keyframeable "blur"): in project pixels, like a CSS blur on the clip (camera whips).
+  const blurPx = valueAt(item, "blur", lt, item.blur || 0) * (W / (project.width || W));
+  if (blurPx > 0.05) target.filter = `blur(${blurPx.toFixed(2)}px)`;
   if (masked) target.drawImage(masked.canvas, 0, 0);
   else { place(target); draw(target); }
   target.restore();

@@ -97,7 +97,8 @@ async function open(file, layer = {}, scale = 1) {
   const win = new BrowserWindow({
     width: Math.round(width * scale), height: Math.round(height * scale), show: false, frame: false, transparent: true, backgroundColor: "#00000000", useContentSize: true,
     enableLargerThanScreen: true,
-    webPreferences: { offscreen: true, sandbox: true, contextIsolation: true, backgroundThrottling: false, autoplayPolicy: "no-user-gesture-required" },
+    webPreferences: { offscreen: true, sandbox: true, contextIsolation: true, backgroundThrottling: false, autoplayPolicy: "no-user-gesture-required", zoomFactor: scale,
+      partition: `html-clip-${scale}` /* zoom is remembered per host within a session: one session per scale */ },
   });
   win.setContentSize(Math.round(width * scale), Math.round(height * scale));
   const log = [];
@@ -105,7 +106,9 @@ async function open(file, layer = {}, scale = 1) {
   win.webContents.setAudioMuted(true); // the clip's sound, if any, is not part of the picture layer
   win.webContents.setFrameRate(60);
   await win.loadURL(`http://127.0.0.1:${server.address().port}/`);
-  if (scale !== 1) win.webContents.setZoomFactor(scale); // the page lays out at full size, drawn smaller
+  // Always set (also 1): Chromium remembers zoom per host, and every clip is served from 127.0.0.1, so a
+  // draft's 0.5 would otherwise carry over to the next full-size export.
+  win.webContents.setZoomFactor(scale);
   // Ready when the runtime can seek and knows the length (same check as the HyperFrames renderer).
   let duration = 0;
   for (let i = 0; i < 300; i++) {

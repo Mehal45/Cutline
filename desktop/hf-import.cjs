@@ -71,13 +71,17 @@ const PLACE = `((selectors, W, H) => {
     Object.assign(probe.style, { left: el.offsetLeft + "px", top: el.offsetTop + "px", width: el.offsetWidth + "px", height: el.offsetHeight + "px",
       transform: cs.transform, transformOrigin: cs.transformOrigin });
     const p = [...probe.children].map((c) => { const r = c.getBoundingClientRect(); return [(r.left - rootRect.left) / k, (r.top - rootRect.top) / k]; });
-    let opacity = 1, shown = true;
+    let opacity = 1, shown = true, blur2 = 0, other = "";
     for (let e = el; e && e.nodeType === 1; e = e.parentElement) {
       const s2 = getComputedStyle(e);
       opacity *= parseFloat(s2.opacity);
       if (s2.display === "none" || s2.visibility === "hidden") shown = false;
+      // CSS blur on the video or any parent (camera whips): blurs add up like Gaussians.
+      if (s2.filter && s2.filter !== "none") for (const m of s2.filter.matchAll(/([a-z-]+)\\(([^)]*)\\)/g)) {
+        if (m[1] === "blur") blur2 += parseFloat(m[2]) ** 2; else other ||= m[0];
+      }
     }
-    return { p, opacity: shown ? opacity : 0, box: [el.offsetWidth, el.offsetHeight], fit: cs.objectFit };
+    return { p, opacity: shown ? opacity : 0, box: [el.offsetWidth, el.offsetHeight], fit: cs.objectFit, blur: Math.sqrt(blur2), other };
   });
 })`;
 
@@ -118,7 +122,8 @@ const decompose = (pl, sw, sh, W, H) => {
   }
   const fit = Math.min(W / sw, H / sh);
   const crop = { l: Math.max(0, (cwBox - boxW) / 2 / cwBox), r: Math.max(0, (cwBox - boxW) / 2 / cwBox), t: Math.max(0, (chBox - boxH) / 2 / chBox), b: Math.max(0, (chBox - boxH) / 2 / chBox) };
-  return { x: cx / W, y: cy / H, scale: (cwBox * kx) / (sw * fit), rotation: rot, opacity: pl.opacity, crop, area: bw * bh };
+  // The blur is drawn at the size the video appears (a parent's blur grows with the camera zoom).
+  return { x: cx / W, y: cy / H, scale: (cwBox * kx) / (sw * fit), rotation: rot, opacity: pl.opacity, crop, area: bw * bh, blur: pl.blur * kx, other: pl.other };
 };
 
 /** Builds the Cutline project (plain object) for a HyperFrames index.html. opts.audio: extra audio file(s). */
@@ -177,7 +182,7 @@ async function importHyperframes(indexPath, opts = {}, log = () => {}) {
     };
     const NOANIM = { in: { type: "none", dur: 0.4 }, out: { type: "none", dur: 0.4 } };
     const keys = (samples, start) => {
-      const out = { x: [], y: [], scale: [], rotation: [], opacity: [] };
+      const out = { x: [], y: [], scale: [], rotation: [], opacity: [], blur: [] };
       for (const s of samples) for (const k of Object.keys(out)) out[k].push({ t: +(s.t - start).toFixed(4), v: +s[k].toFixed(5), ease: "linear" });
       // Drop keys that change nothing (a still layer keeps one key).
       for (const k of Object.keys(out)) if (out[k].every((x) => Math.abs(x.v - out[k][0].v) < 1e-4)) out[k] = out[k].slice(0, 1);
