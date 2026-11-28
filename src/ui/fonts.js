@@ -69,8 +69,28 @@ export async function loadFont(css, weight = 400, italic = false) {
   } catch { /* fallback font */ }
 }
 
-/** Loads every font a project's texts use (call before export). */
-export function loadProjectFonts(project) {
+/**
+ * Font files that travel with a project (desktop app): project.fonts = [{ family, path, weight?, style? }].
+ * They're registered under their family name, so texts can use any font file, installed or not, online or off.
+ */
+const projectFaces = new Map(); // "family|path|weight|style" -> Promise
+export function loadFontFiles(project) {
+  const desktop = typeof window !== "undefined" ? window.cutlineDesktop : null;
+  if (!desktop || !Array.isArray(project.fonts)) return Promise.resolve();
+  return Promise.all(project.fonts.map((f) => {
+    if (!f?.family || !f?.path) return null;
+    const key = [f.family, f.path, f.weight, f.style].join("|");
+    if (!projectFaces.has(key)) {
+      const face = new FontFace(f.family, `url("${desktop.fileUrl(f.path)}")`, { weight: String(f.weight || "100 900"), style: f.style || "normal" });
+      projectFaces.set(key, face.load().then((x) => { document.fonts.add(x); }, (e) => console.warn("Font file couldn't load:", f.path, e?.message || e)));
+    }
+    return projectFaces.get(key);
+  }));
+}
+
+/** Loads every font a project's texts use (call before export): its own font files first, then the rest. */
+export async function loadProjectFonts(project) {
+  await loadFontFiles(project);
   return Promise.all(project.texts.map((t) => loadFont(t.style.font, t.style.weight, t.style.italic)));
 }
 

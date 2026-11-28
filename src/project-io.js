@@ -2,6 +2,7 @@
 //
 // A project file is JSON: the timeline plus a list of media. Media that came from disk is stored by its
 // path (desktop app) or name (browser); media Cutline made itself (freeze frames, voice-overs) is embedded.
+import { loadFontFiles } from "./ui/fonts.js";
 import { getState, setState, projectDuration, stackTexts } from "./store.js";
 import { toast } from "./actions.js";
 import { rootProject, resetCompounds } from "./compound.js";
@@ -86,6 +87,7 @@ export async function loadProject(text, path = null) {
   resetCompounds();
   setState({ project, selection: [], time: 0, playing: false, canUndo: false, canRedo: false, relink: missing.length ? missing : null });
   savedSnapshot = project;
+  loadFontFiles(project); // the project's own font files, for the preview
   setPath(path);
   setState({ home: false });
   if (path) rememberRecent(path, 2500);
