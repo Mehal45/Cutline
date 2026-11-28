@@ -37,23 +37,36 @@ export const FONTS = [
   { name: "Tiro Devanagari Hindi", css: "'Tiro Devanagari Hindi', serif", web: "Tiro+Devanagari+Hindi" },
 ];
 
-let linked = false;
-/** Adds the Google Fonts stylesheet (once). Fonts then download only when used. */
+let linked = null;
+/** Adds the Google Fonts stylesheet (once) and resolves when it has loaded. Fonts then download only when used. */
 export function linkWebFonts() {
-  if (linked) return;
-  linked = true;
+  if (linked) return linked;
   const families = FONTS.filter((f) => f.web).map((f) => "family=" + f.web).join("&");
   const link = document.createElement("link");
   link.rel = "stylesheet";
   link.href = `https://fonts.googleapis.com/css2?${families}&display=swap`;
+  linked = new Promise((done) => {
+    link.onload = () => done(true);
+    link.onerror = () => done(false); // offline: system and installed fonts still work
+    setTimeout(() => done(false), 15000);
+  });
   document.head.appendChild(link);
+  return linked;
 }
 
-/** Makes sure a font face is downloaded before canvas text uses it. */
-export function loadFont(css, weight = 400, italic = false) {
-  linkWebFonts();
+/**
+ * Makes sure a font face is downloaded before canvas text uses it. Waits for the web-font stylesheet first:
+ * asking document.fonts before the @font-face rules exist resolves with nothing, and a headless export (which
+ * never redraws) then drew every frame in the fallback font.
+ */
+export async function loadFont(css, weight = 400, italic = false) {
+  await linkWebFonts();
   const first = css.split(",")[0].trim();
-  return document.fonts.load(`${italic ? "italic " : ""}${weight} 48px ${first}`, "Aa").catch(() => {});
+  const spec = `${italic ? "italic " : ""}${weight} 48px ${first}`;
+  try {
+    await document.fonts.load(spec, "Aa");
+    if (!document.fonts.check(spec, "Aa")) console.warn("Font not available, using a fallback: " + first);
+  } catch { /* fallback font */ }
 }
 
 /** Loads every font a project's texts use (call before export). */
