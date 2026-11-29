@@ -8,6 +8,7 @@ const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { Worker } = require("node:worker_threads");
 
 const RUNTIME = path.join(__dirname, "vendor", "hyperframe.runtime.iife.js");
 const TYPES = {
@@ -16,6 +17,62 @@ const TYPES = {
   ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4",
   ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf", ".otf": "font/otf", ".lottie": "application/zip",
 };
+
+// Premultiplied BGRA -> straight-alpha RGBA, a whole pixel at a time (clear and solid pixels only swap R and B).
+// Runs on worker threads: on the main thread it would hold up every other window's capture.
+const CONVERT = `
+const { parentPort } = require("node:worker_threads");
+parentPort.on("message", ({ job, buf, width, height }) => {
+  const src = new Uint32Array(buf);
+  // Only the part with something drawn in it is sent on (text and cards leave most of a layer clear).
+  let x0 = width, y0 = height, x1 = -1, y1 = -1;
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    let first = -1, last = -1;
+    for (let x = 0; x < width; x++) if (src[row + x] >>> 24) { first = x; break; }
+    if (first < 0) continue;
+    for (let x = width - 1; x >= first; x--) if (src[row + x] >>> 24) { last = x; break; }
+    if (first < x0) x0 = first;
+    if (last > x1) x1 = last;
+    if (y < y0) y0 = y;
+    y1 = y;
+  }
+  if (x1 < 0) return parentPort.postMessage({ job, x: 0, y: 0, w: 0, h: 0, buf: new ArrayBuffer(0) });
+  const w = x1 - x0 + 1, h = y1 - y0 + 1, dst = new Uint32Array(w * h);
+  // Premultiplied BGRA -> straight-alpha RGBA, a whole pixel at a time (clear and solid pixels only swap R and B).
+  for (let y = 0; y < h; y++) {
+    const from = (y0 + y) * width + x0, to = y * w;
+    for (let x = 0; x < w; x++) {
+      const v = src[from + x], a = v >>> 24;
+      if (a === 0) continue;
+      if (a === 255) { dst[to + x] = (v & 0xff00ff00) | ((v >>> 16) & 0xff) | ((v & 0xff) << 16); continue; }
+      const k = 255 / a;
+      const r = Math.min(255, ((v >>> 16) & 0xff) * k), g = Math.min(255, ((v >>> 8) & 0xff) * k), bl = Math.min(255, (v & 0xff) * k);
+      dst[to + x] = ((a << 24) | (bl << 16) | (g << 8) | r) >>> 0;
+    }
+  }
+  parentPort.postMessage({ job, x: x0, y: y0, w, h, buf: dst.buffer }, [dst.buffer]);
+});`;
+const workers = [];
+let jobs = 0;
+const waiting = new Map(); // job -> resolve
+function convert(bgra, width, height) {
+  if (!workers.length) {
+    for (let i = 0; i < 2; i++) {
+      const w = new Worker(CONVERT, { eval: true });
+      w.on("message", ({ job, buf, x, y, w: cw, h: ch }) => { waiting.get(job)?.({ x, y, w: cw, h: ch, data: Buffer.from(buf) }); waiting.delete(job); w.load--; });
+      w.unref();
+      w.load = 0;
+      workers.push(w);
+    }
+  }
+  const w = workers.reduce((a, b) => (b.load < a.load ? b : a));
+  const job = ++jobs;
+  // The worker takes the buffer over (a copy when it's part of a bigger, shared one).
+  const buf = bgra.byteOffset === 0 && bgra.buffer.byteLength === bgra.length ? bgra.buffer : bgra.buffer.slice(bgra.byteOffset, bgra.byteOffset + bgra.length);
+  w.load++;
+  return new Promise((resolve) => { waiting.set(job, resolve); w.postMessage({ job, buf, width, height }, [buf]); });
+}
 
 const clips = new Map(); // id -> { win, server, root, entry, width, height, duration }
 
@@ -87,7 +144,8 @@ const SEEK = (t) => `(window.__hf && typeof window.__hf.seek === "function") ? w
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function open(file, layer = {}, scale = 1) {
+/** One hidden window showing the composition, ready to seek. */
+async function openOne(file, layer = {}, scale = 1) {
   scale = Math.min(1, Math.max(0.1, Number(scale) || 1));
   file = path.resolve(file);
   const html = await fs.promises.readFile(file, "utf8");
@@ -121,69 +179,95 @@ async function open(file, layer = {}, scale = 1) {
     win.destroy(); server.close();
     throw new Error("The HTML clip didn't start (no HyperFrames timeline found): " + file + " | " + state + " | " + log.join(" | "));
   }
-  const id = crypto.randomUUID();
-  clips.set(id, { win, server, width, height, duration, busy: Promise.resolve() });
-  return { id, width, height, duration };
+  const one = { win, server, width, height, duration, busy: Promise.resolve(), pending: 0 };
+  // Warm up before the first real frame. A page that has only just loaded can still be fetching or decoding its
+  // images, and its first capture can come back empty. And a tween with a relative value ("+=10") takes its
+  // start the first time the playhead reaches it, so it depends on which times were seeked before: going to the
+  // end once settles every such start the same way in every window, whatever order its frames come in.
+  await win.webContents.executeJavaScript(`Promise.all([...document.images].map((i) => i.decode().catch(() => {})))`).catch(() => {});
+  await win.webContents.executeJavaScript(SEEK(duration)).catch(() => {});
+  await capture(one, 0).catch(() => {});
+  return one;
 }
 
-/** The picture at time t: { width, height, data } with data as straight-alpha RGBA. */
+/**
+ * Opens a composition. copies > 1 opens that many identical windows: an export asks for several frames ahead
+ * and each window seeks its own frame at the same time (a page seeks one frame at a time).
+ */
+async function open(file, layer = {}, scale = 1, copies = 1) {
+  scale = Math.min(1, Math.max(0.1, Number(scale) || 1));
+  copies = Math.min(4, Math.max(1, Math.round(Number(copies) || 1)));
+  const first = await openOne(file, layer, scale);
+  const more = await Promise.allSettled(Array.from({ length: copies - 1 }, () => openOne(file, layer, scale)));
+  const wins = [first, ...more.filter((r) => r.status === "fulfilled").map((r) => r.value)];
+  const id = crypto.randomUUID();
+  clips.set(id, { wins, width: first.width, height: first.height, duration: first.duration });
+  return { id, width: first.width, height: first.height, duration: first.duration, copies: wins.length };
+}
+
+/**
+ * The picture at time t: { width, height, x, y, w, h, data }: the page size, and the part of it with anything
+ * drawn (x, y, w, h; w = 0 when it's all clear) as straight-alpha RGBA.
+ */
 async function frame(id, t) {
-  const c = clips.get(id);
-  if (!c) throw new Error("HTML clip not open");
-  // One frame at a time per clip: seeks must not overlap.
-  const run = c.busy.then(async () => {
-    await c.win.webContents.executeJavaScript(`(async () => {
-      ${SEEK(Number(t) || 0)}
-      if (typeof window.__hfWaitForSeekCompletion === "function") await window.__hfWaitForSeekCompletion({ videoFrames: true, timeoutMs: 5000 });
-      if (document.fonts) await document.fonts.ready;
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-    })()`);
-    // Offscreen pages paint on their own schedule: wait for the paint that follows the seek (or a short timeout
-    // when nothing changed), then take the whole composited picture.
-    await new Promise((resolve) => {
-      const wc = c.win.webContents;
-      const timer = setTimeout(done, 250);
-      function done() { clearTimeout(timer); wc.removeListener("paint", done); resolve(); }
-      wc.on("paint", done);
-      wc.invalidate();
-    });
-    const img = await c.win.webContents.capturePage();
-    const { width, height } = img.getSize();
-    const bgra = img.toBitmap(); // premultiplied BGRA
-    // To straight-alpha RGBA, a whole pixel at a time: clear and solid pixels only swap R and B.
-    const out = Buffer.allocUnsafe(bgra.length);
-    const src = new Uint32Array(bgra.buffer, bgra.byteOffset, bgra.length >> 2), dst = new Uint32Array(out.buffer, out.byteOffset, out.length >> 2);
-    for (let i = 0; i < src.length; i++) {
-      const v = src[i], a = v >>> 24;
-      if (a === 0) { dst[i] = 0; continue; }
-      if (a === 255) { dst[i] = (v & 0xff00ff00) | ((v >>> 16) & 0xff) | ((v & 0xff) << 16); continue; }
-      const k = 255 / a;
-      const r = Math.min(255, ((v >>> 16) & 0xff) * k), g = Math.min(255, ((v >>> 8) & 0xff) * k), bl = Math.min(255, (v & 0xff) * k);
-      dst[i] = ((a << 24) | (bl << 16) | (g << 8) | r) >>> 0;
-    }
-    return { width, height, data: out };
-  });
-  c.busy = run.catch(() => {});
+  const clip = clips.get(id);
+  if (!clip) throw new Error("HTML clip not open");
+  // One frame at a time per window (seeks must not overlap); the least busy window takes it.
+  const c = clip.wins.reduce((a, b) => (b.pending < a.pending ? b : a));
+  c.pending++;
+  const run = c.busy.then(() => capture(c, t));
+  c.busy = run.catch(() => {}).finally(() => { c.pending--; });
   return run;
+}
+
+let TIMEOUTS = 0;
+process.on("exit", () => { if (process.env.CUTLINE_PROF) console.log("PAINT TIMEOUTS", TIMEOUTS); });
+/** Seeks one window to t and takes its picture. */
+async function capture(c, t) {
+  await c.win.webContents.executeJavaScript(`(async () => {
+    ${SEEK(Number(t) || 0)}
+    if (typeof window.__hfWaitForSeekCompletion === "function") await window.__hfWaitForSeekCompletion({ videoFrames: true, timeoutMs: 5000 });
+    if (document.fonts) await document.fonts.ready;
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  })()`);
+  // Offscreen pages paint on their own schedule: wait for two paints after the seek (the first can still be
+  // the picture from before it when several windows are busy), or a timeout when nothing changed, then take
+  // the whole composited picture.
+  await new Promise((resolve) => {
+    const wc = c.win.webContents;
+    let paints = 0;
+    const timer = setTimeout(() => { TIMEOUTS++; done(); }, 500);
+    function done() { clearTimeout(timer); wc.removeListener("paint", onPaint); resolve(); }
+    function onPaint() { if (++paints >= 2) done(); else wc.invalidate(); }
+    wc.on("paint", onPaint);
+    wc.invalidate();
+  });
+  const img = await c.win.webContents.capturePage();
+  const { width, height } = img.getSize();
+  // Premultiplied BGRA in; out: the drawn part (x, y, w, h) as straight-alpha RGBA.
+  const part = await convert(img.toBitmap(), width, height);
+  return { width, height, ...part };
 }
 
 /** Runs an expression in an open composition's page and returns its (JSON-able) value. */
 function evaluate(id, expr) {
   const c = clips.get(id);
   if (!c) throw new Error("HTML clip not open");
-  return c.win.webContents.executeJavaScript(expr);
+  return c.wins[0].win.webContents.executeJavaScript(expr);
 }
 
 function close(id) {
   const c = clips.get(id);
   if (!c) return;
   clips.delete(id);
-  if (!c.win.isDestroyed()) c.win.destroy();
-  c.server.close();
+  for (const w of c.wins) {
+    if (!w.win.isDestroyed()) w.win.destroy();
+    w.server.close();
+  }
 }
 
 function setupHtmlClips() {
-  ipcMain.handle("cutline:html-open", (_e, file, layer, scale) => open(String(file), layer && typeof layer === "object" ? layer : {}, scale));
+  ipcMain.handle("cutline:html-open", (_e, file, layer, scale, copies) => open(String(file), layer && typeof layer === "object" ? layer : {}, scale, copies));
   ipcMain.handle("cutline:html-frame", (_e, id, t) => frame(id, t));
   ipcMain.handle("cutline:html-close", (_e, id) => close(id));
 }

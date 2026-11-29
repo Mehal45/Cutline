@@ -775,8 +775,19 @@ function ExportDialog({ onClose }) {
   const [blur, setBlur] = useState(() => { try { return +(localStorage.getItem("cutline.motionBlur") ?? 0); } catch { return 0; } });
   const [support, setSupport] = useState(null);
   const abort = useRef(null);
-  const size = sizeFor(p, res);
-  useEffect(() => { setSupport(null); supportedCodecs(size.width, size.height, fps).then(setSupport); }, [res, fps]);
+  // Quick review copy: about 960 px on the long side and a small file (HTML layers are drawn at that size too).
+  const [draft, setDraft] = useState(false);
+  // Only part of the video (e.g. just the stretch that changed).
+  const total = projectDuration(p);
+  const [part, setPart] = useState(false);
+  const [from, setFrom] = useState(0);
+  const [to, setTo] = useState(() => +total.toFixed(2));
+  const k = Math.min(1, 960 / Math.max(p.width, p.height));
+  const size = draft ? { width: Math.round(p.width * k / 2) * 2, height: Math.round(p.height * k / 2) * 2 } : sizeFor(p, res);
+  const q = draft ? "small" : quality;
+  const range = part ? [Math.max(0, Math.min(from, total)), Math.max(0, Math.min(to, total))] : [0, total];
+  const length = Math.max(0, range[1] - range[0]);
+  useEffect(() => { setSupport(null); supportedCodecs(size.width, size.height, fps).then(setSupport); }, [res, fps, draft]);
   // What you pick here is remembered: the next export opens with the same settings (also Settings › Export).
   const first = useRef(true);
   useEffect(() => {
@@ -793,10 +804,14 @@ function ExportDialog({ onClose }) {
     const started = performance.now();
     try {
       await loadProjectFonts(getState().project);
-      const o = { ...size, fps, codec, quality, customKbps, encoder, software: encoder === "software", smooth: { method: smooth, blur } };
+      if (part && length <= 0) throw new Error("The end of the part must come after its start.");
+      const o = { ...size, fps, codec, quality: q, customKbps, encoder, software: encoder === "software", smooth: { method: smooth, blur },
+        ...(part ? { from: range[0], to: range[1] } : {}) };
+      const clock = (s) => fmt(s).replace(/\.\d+$/, "").replace(":", "m") + "s";
+      const name = projectName() + (part ? ` (${clock(range[0])}-${clock(range[1])})` : "") + (draft ? " (review copy)" : "");
       if (desktop?.exportBegin) {
         // Desktop: choose where to save first, then the video is written straight into that file.
-        const file = await desktop.exportBegin(projectName() + ".mp4");
+        const file = await desktop.exportBegin(name + ".mp4");
         if (!file) { setPhase("idle"); return; }
         o.sink = { write: (d, p) => desktop.exportWrite(file.id, d, p), close: () => desktop.exportEnd(file.id) };
         try { await exportMp4(rootProject(), setProgress, abort.current.signal, o); }
@@ -816,10 +831,30 @@ function ExportDialog({ onClose }) {
     }
   };
   const busy = phase === "running";
+  const now = () => +getState().time.toFixed(2);
   return html`<${Modal} title="Export video" onClose=${() => { abort.current?.abort(); onClose(); }}>
+    <label class="check" title="A smaller, quicker copy to check the edit (about 960 px, small file)">
+      <input type="checkbox" checked=${draft} disabled=${busy} onChange=${(e) => setDraft(e.target.checked)} /> Quick review copy</label>
+    <label class="check" title="Export just one stretch, e.g. the part you changed">
+      <input type="checkbox" checked=${part} disabled=${busy} onChange=${(e) => setPart(e.target.checked)} /> Only part of the video</label>
+    ${part && html`<div class="grid2">
+      <${Field} label="From (seconds)">
+        <div class="row">
+          <${NumInput} min=${0} max=${total} step=${0.1} value=${from} disabled=${busy} style=${{ flex: 1 }} onCommit=${setFrom} />
+          <button class="chip" disabled=${busy} title="Start at the playhead" onClick=${() => setFrom(now())}>Playhead</button>
+        </div>
+      <//>
+      <${Field} label="To (seconds)">
+        <div class="row">
+          <${NumInput} min=${0} max=${total} step=${0.1} value=${to} disabled=${busy} style=${{ flex: 1 }} onCommit=${setTo} />
+          <button class="chip" disabled=${busy} title="End at the playhead" onClick=${() => setTo(now())}>Playhead</button>
+        </div>
+      <//>
+    </div>`}
     <div class="grid2">
       <${Field} label="Resolution">
-        <select value=${res} disabled=${busy} onChange=${(e) => setRes(+e.target.value)}>
+        <select value=${draft ? "draft" : res} disabled=${busy || draft} onChange=${(e) => setRes(+e.target.value)}>
+          ${draft && html`<option value="draft">Review copy · ${size.width}×${size.height}</option>`}
           ${[...new Set([...RESOLUTIONS.map(([, v]) => v), Math.min(p.width, p.height)])].sort((a, b) => a - b).map((v) => {
             const s = sizeFor(p, v);
             const name = RESOLUTIONS.find(([, x]) => x === v)?.[0] || `${v}p`;
@@ -860,19 +895,19 @@ function ExportDialog({ onClose }) {
         </select>
       <//>
       <${Field} label="Quality">
-        <select value=${quality} disabled=${busy} onChange=${(e) => setQuality(e.target.value)}>
+        <select value=${q} disabled=${busy || draft} onChange=${(e) => setQuality(e.target.value)}>
           ${Object.entries(QUALITY).map(([k, q]) => html`<option value=${k}>${q.label}</option>`)}
         </select>
       <//>
     </div>
-    ${quality === "custom" && html`<${Field} label="Video bitrate (kbps)">
+    ${q === "custom" && html`<${Field} label="Video bitrate (kbps)">
       <div class="row">
         <${NumInput} min=${500} max=${500000} step=${500} value=${customKbps} disabled=${busy} style=${{ flex: 1 }} onCommit=${setCustomKbps} />
         ${[8000, 20000, 40000, 80000].map((k) => html`<button key=${k} class=${customKbps === k ? "chip on" : "chip"} disabled=${busy}
           onClick=${() => setCustomKbps(k)}>${k / 1000}M</button>`)}
       </div>
     <//>`}
-    <p class="muted">${size.width}×${size.height} · ${fps} fps · ${quality === "custom" ? "" : "~"}${(bitrateFor(size.width, size.height, fps, quality, customKbps) / 1e6).toFixed(1)} Mbps (${Math.round(bitrateFor(size.width, size.height, fps, quality, customKbps) / 1000).toLocaleString()} kbps) · MP4 · ${fmt(projectDuration(p))}</p>
+    <p class="muted">${size.width}×${size.height} · ${fps} fps · ${q === "custom" ? "" : "~"}${(bitrateFor(size.width, size.height, fps, q, customKbps) / 1e6).toFixed(1)} Mbps (${Math.round(bitrateFor(size.width, size.height, fps, q, customKbps) / 1000).toLocaleString()} kbps) · MP4 · ${part ? `${fmt(range[0])} → ${fmt(range[1])} (${fmt(length)})` : fmt(total)}</p>
     ${phase === "idle" && html`<button class="primary wide" onClick=${run}>Start export</button>`}
     ${busy && html`<div class="bar"><div style=${{ width: `${progress * 100}%` }} /></div>
       <p class="status">${Math.round(progress * 100)}%</p>

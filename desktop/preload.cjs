@@ -56,7 +56,7 @@ contextBridge.exposeInMainWorld("cutlineDesktop", {
   /** In-app updates from GitHub Releases (see desktop/updater.cjs). */
   /** HTML clips (HyperFrames compositions): open one, get its picture at a time, close it. */
   html: {
-    open: (path, layer, scale) => ipcRenderer.invoke("cutline:html-open", path, layer, scale),
+    open: (path, layer, scale, copies) => ipcRenderer.invoke("cutline:html-open", path, layer, scale, copies),
     frame: (id, t) => ipcRenderer.invoke("cutline:html-frame", id, t),
     close: (id) => ipcRenderer.invoke("cutline:html-close", id),
   },
