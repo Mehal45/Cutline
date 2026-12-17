@@ -69,8 +69,9 @@ async function tick() {
 
 /** Starts the background builder (checks for new videos every couple of seconds). */
 export function startProxies() {
-  let mode = "off";
-  try { mode = localStorage.getItem("cutline.proxies") || "off"; } catch { /* default */ }
+  // On by default: big OBS recordings (few keyframes, high bitrate) stutter when played straight from disk.
+  let mode = "on";
+  try { mode = localStorage.getItem("cutline.proxies") || "on"; } catch { /* default */ }
   setState({ proxyMode: mode, proxies: {} });
   setInterval(tick, 2000);
 }

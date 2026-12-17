@@ -1011,6 +1011,7 @@ function Playhead({ scroller, onGrab }) {
   const time = useStore((s) => s.time);
   const zoom = useStore((s) => s.zoom);
   const playing = useStore((s) => s.playing);
+  const sl = useScrollLeft(scroller);
   useEffect(() => {
     const el = scroller.current;
     if (!playing || !el) return;
@@ -1019,9 +1020,25 @@ function Playhead({ scroller, onGrab }) {
     if (rel < 0 || rel > view) el.scrollLeft = Math.max(0, x - LABEL - view / 3);
     else if (rel > view / 2) el.scrollLeft = x - LABEL - view / 2;
   }, [playing, time, zoom]);
+  // Scrolled past it: the line stops at the edge of the track area instead of sliding over the track names.
+  if (LABEL + time * zoom - sl < LABEL - 1) return null;
   return html`<div class="playhead" style=${{ left: LABEL + time * zoom }}>
     <i class="ph-grab" title="Drag the playhead" onPointerDown=${onGrab} />
   </div>`;
+}
+
+/** The timeline's horizontal scroll position, kept up to date while scrolling. */
+function useScrollLeft(scroller) {
+  const [sl, setSl] = useState(0);
+  useEffect(() => {
+    const el = scroller?.current;
+    if (!el) return;
+    const on = () => setSl(el.scrollLeft);
+    on();
+    el.addEventListener("scroll", on, { passive: true });
+    return () => el.removeEventListener("scroll", on);
+  }, [scroller?.current]);
+  return sl;
 }
 
 /** Preview axis: the line under the mouse; the player shows that moment while you hover. */

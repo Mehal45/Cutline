@@ -358,6 +358,36 @@ function TransitionsTab() {
 // ---------------- player + on-screen transform controls ----------------
 
 /** The playhead time under the player (its own component, so the player doesn't redraw every frame). */
+/**
+ * Controls shown only in full screen: play/pause, a slider to see where you are and drag anywhere, the time
+ * and a button to leave full screen. They fade out (with the cursor) after 2.5 s without moving the mouse.
+ */
+function FullscreenBar({ stage, duration }) {
+  const playing = useStore((s) => s.playing);
+  const time = useStore((s) => s.time);
+  const [drag, setDrag] = useState(null);
+  useEffect(() => {
+    const el = stage.current;
+    if (!el) return;
+    let timer;
+    const wake = () => { el.classList.remove("fs-idle"); clearTimeout(timer); timer = setTimeout(() => document.fullscreenElement === el && el.classList.add("fs-idle"), 2500); };
+    const change = () => { el.classList.remove("fs-idle"); if (document.fullscreenElement === el) wake(); };
+    el.addEventListener("pointermove", wake);
+    document.addEventListener("fullscreenchange", change);
+    return () => { el.removeEventListener("pointermove", wake); document.removeEventListener("fullscreenchange", change); clearTimeout(timer); };
+  }, []);
+  const shown = drag ?? time;
+  return html`<div class="fs-bar" onPointerDown=${(e) => e.stopPropagation()}>
+    <button class="ibtn play" onClick=${togglePlay} title="Play/pause (Space)"><${Icon} n=${playing ? "pause" : "play"} size=${20} /></button>
+    <span class="tc">${fmt(shown)} / ${fmt(duration)}</span>
+    <input type="range" min="0" max=${Math.max(0.01, duration)} step="0.01" value=${shown}
+      onInput=${(e) => { const v = +e.target.value; setDrag(v); seek(v); }}
+      onChange=${(e) => { seek(+e.target.value); setDrag(null); }}
+      onPointerUp=${() => setDrag(null)} />
+    <button class="ibtn" title="Exit full screen (Esc)" onClick=${() => document.exitFullscreen()}><${Icon} n="minimize" /></button>
+  </div>`;
+}
+
 function TimeReadout() {
   return fmt(useStore((s) => s.time));
 }
@@ -408,6 +438,7 @@ function Player() {
       <canvas ref=${canvas} width=${previewW} height=${previewH} />
       ${useStore((s) => s.clipLoading) && html`<div class="clip-loading"><span class="spin" /> Loading video…</div>`}
       ${rect && html`<${TransformOverlay} rect=${rect} />`}
+      <${FullscreenBar} stage=${stage} duration=${duration} />
       ${duration <= 0 && html`<div class="stage-hint">
         <b>The timeline is empty</b>
         <span>This screen shows your timeline. Click a video in the library on the left to watch it here,

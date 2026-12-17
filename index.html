@@ -46,6 +46,9 @@
     .row { display: flex; gap: 8px; align-items: center; }
     .between { justify-content: space-between; }
     .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .grid2 > * { min-width: 0; }
+    .field > select, .field > input { width: 100%; min-width: 0; box-sizing: border-box; text-overflow: ellipsis; }
+    .modal:has(.grid2) { width: min(560px, 94vw); }
     .chip.on { border-color: var(--accent); color: var(--accent); }
 
     .app { display: grid; grid-template-rows: 48px 1fr 300px; height: 100%; }
@@ -130,6 +133,15 @@
 
     /* preview transform overlay */
     .stage { position: relative; }
+    .fs-bar { display: none; }
+    .stage:fullscreen { background: #000; padding: 0; }
+    .stage:fullscreen .fs-bar { display: flex; position: absolute; left: 0; right: 0; bottom: 0; align-items: center; gap: 12px; padding: 14px 20px 18px;
+      background: linear-gradient(transparent, rgba(0,0,0,.75)); color: #fff; z-index: 20; transition: opacity .25s; }
+    .stage:fullscreen.fs-idle .fs-bar { opacity: 0; }
+    .stage:fullscreen.fs-idle { cursor: none; }
+    .fs-bar input[type=range] { flex: 1; accent-color: var(--accent); height: 4px; cursor: pointer; }
+    .fs-bar .ibtn { color: #fff; }
+    .fs-bar .tc { font-variant-numeric: tabular-nums; font-size: 13px; white-space: nowrap; }
     .overlay { position: absolute; cursor: default; touch-action: none; }
     .tbox { position: absolute; border: 1.5px solid var(--accent); box-shadow: 0 0 0 1px rgba(0,0,0,.4); cursor: move; pointer-events: none; }
     .tbox.text { border-style: dashed; }
