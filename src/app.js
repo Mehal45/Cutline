@@ -1163,7 +1163,7 @@ function App() {
   const cols = useColumns();
   return html`<div class="app" style=${{ gridTemplateRows: home ? "38px auto minmax(0, 1fr)" : `38px auto minmax(0, 1fr) ${timelineH}px` }}>
     <${Header} onExport=${() => setDialog("export")} onShortcuts=${() => setDialog("shortcuts")} />
-    <div><${RecoveryBar} />${!home && html`<${RelinkBar} />`}</div>
+    <div class="notices"><${UpdateBar} /><${RecoveryBar} />${!home && html`<${RelinkBar} />`}</div>
     ${home ? html`<${Home} />` : html`
     <main style=${{ gridTemplateColumns: `${cols.left}px 6px minmax(0, 1fr) 6px ${cols.right}px`, gap: 0 }}>
       <${LeftPanel} />
@@ -1173,7 +1173,6 @@ function App() {
       <${Inspector} />
     </main>
     <${Timeline} />`}
-    <${UpdateBar} />
     <${Toast} />
     <input id="import-any" type="file" multiple accept="video/*,image/*,audio/*,.html,.htm" hidden
       onChange=${(e) => { importFiles([...e.target.files]); e.target.value = ""; }} />
