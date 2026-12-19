@@ -557,6 +557,11 @@
     .track.locked > .seg .handle { pointer-events: none; }
     .seg.clip { background: var(--clip); }
     .ruler { background: var(--panel); }
+    .marker { position: absolute; bottom: 1px; height: 13px; padding: 0 5px; border-radius: 0 4px 4px 0; border-left: 2px solid #ffd166; background: #4a3c12; color: #ffe2a0; font-size: 10px; line-height: 13px; white-space: nowrap; overflow: hidden; cursor: pointer; z-index: 1; box-sizing: border-box; }
+    .marker:hover { background: #6a5519; z-index: 3; }
+    .marker.problem { border-left-color: #ff6b6b; background: #541f22; color: #ffc9c9; }
+    .marker span { display: block; overflow: hidden; text-overflow: ellipsis; }
+    .marker input { width: 120px; height: 12px; font-size: 10px; padding: 0 2px; border: 0; background: #111; color: #fff; }
     .empty { left: 170px; }
     /* trim handles: wide grab zones with a bracket, like most editors */
     .seg .handle { width: 12px; cursor: ew-resize; background: transparent; z-index: 3; }

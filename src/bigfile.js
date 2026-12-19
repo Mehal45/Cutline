@@ -170,11 +170,24 @@ export async function indexMp4(src) {
   return { mp4, info };
 }
 
+/**
+ * Where an MP4 track's first shown moment is, in µs of its own time (its edit list). Files with B-frames start a frame
+ * or two late in their own time, and the edit list says so: without it every picture came 2 frames late.
+ */
+export function editStart(trak, movieTimescale) {
+  const list = trak?.edts?.elst?.entries || [];
+  const i = list.findIndex((e) => e.media_time >= 0);
+  if (i < 0) return 0;
+  const empty = list.slice(0, i).reduce((s, e) => s + e.segment_duration, 0); // a wait before the track starts
+  return (list[i].media_time * 1e6) / trak.mdia.mdhd.timescale - (movieTimescale ? (empty * 1e6) / movieTimescale : 0);
+}
+
 /** Samples of an MP4 track (needs its moov sample tables; fragmented files return []). */
 export function mp4Samples(index, trackId) {
   const trak = index.mp4.getTrackById(trackId);
+  const from = index.info.videoTracks.some((t) => t.id === trackId) ? editStart(trak, index.info.timescale) : 0;
   return (trak?.samples || []).map((s) => ({
-    key: s.is_sync, ts: (s.cts * 1e6) / s.timescale, dur: (s.duration * 1e6) / s.timescale, offset: s.offset, size: s.size,
+    key: s.is_sync, ts: (s.cts * 1e6) / s.timescale - from, dur: (s.duration * 1e6) / s.timescale, offset: s.offset, size: s.size,
   }));
 }
 

@@ -30,6 +30,7 @@ contextBridge.exposeInMainWorld("cutlineDesktop", {
   pickFolder: (start) => ipcRenderer.invoke("cutline:pick-folder", start),
   exportBegin: (name) => ipcRenderer.invoke("cutline:export-begin", name),
   exportWrite: (id, data, position) => ipcRenderer.invoke("cutline:export-write", id, data, position),
+  pickVideo: () => ipcRenderer.invoke("cutline:pick-video"),
   exportEnd: (id, abort) => ipcRenderer.invoke("cutline:export-end", id, abort),
   onSavedFile: (cb) => ipcRenderer.on("cutline:saved-file", (_e, p) => cb(p)),
   /** Recent projects (newest first), with `exists` for each file. */
@@ -51,6 +52,7 @@ contextBridge.exposeInMainWorld("cutlineDesktop", {
     job: () => ipcRenderer.invoke("cutline:headless-job"),
     progress: (p) => ipcRenderer.send("cutline:headless-progress", p),
     log: (m) => ipcRenderer.send("cutline:headless-log", m),
+    say: (m) => ipcRenderer.send("cutline:headless-say", m),
     done: (err) => ipcRenderer.send("cutline:headless-done", err || null),
   },
   /** In-app updates from GitHub Releases (see desktop/updater.cjs). */

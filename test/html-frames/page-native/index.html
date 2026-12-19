@@ -1,0 +1,6 @@
+<!doctype html>
+<!-- Test page: a full-frame numbered video (Cutline plays it itself). A normal H.264 file with B-frames must not come late. -->
+<html><head><meta charset="utf-8"><style>html, body { margin: 0; overflow: hidden } #root { position: relative; width: 1920px; height: 1080px } video { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px }</style></head><body>
+<div id="root" data-composition-id="main" data-start="0" data-width="1920" data-height="1080" data-fps="60" data-duration="10">
+  <video id="a" class="clip" src="full.mp4" muted playsinline data-start="0" data-duration="10" data-track-index="1"></video>
+</div></body></html>

@@ -522,6 +522,34 @@ export function toggleMute() {
 }
 
 /** Zooms the timeline by a factor (keyboard shortcuts). */
+// ---- markers: named points on the time ruler. project.markers = [{ id, t, label, color? }], sorted by time ----
+
+/** Adds a marker at a time (the playhead by default); one that is already there is kept. Returns its id. */
+export function addMarker(t = getState().time, label = "") {
+  const near = (getState().project.markers || []).find((m) => Math.abs(m.t - t) < 0.02);
+  if (near) { toast("There is already a marker here"); return near.id; }
+  const id = uid();
+  edit((p) => { p.markers = [...(p.markers || []), { id, t: +t.toFixed(4), label: label || `Marker ${(p.markers || []).length + 1}` }].sort((a, b) => a.t - b.t); });
+  return id;
+}
+export const changeMarker = (id, patch, live = false) => (live ? editLive : edit)((p) => {
+  p.markers = (p.markers || []).map((m) => (m.id === id ? { ...m, ...patch } : m)).sort((a, b) => a.t - b.t);
+});
+export const removeMarker = (id) => edit((p) => { p.markers = (p.markers || []).filter((m) => m.id !== id); });
+/** Red markers where the check of an export found something (replaces the ones of the check before). */
+export function markProblems(list) {
+  edit((p) => {
+    p.markers = [...(p.markers || []).filter((m) => !m.problem), ...list.map((x) => ({ id: uid(), t: x.t, label: x.label, note: x.note, problem: true }))].sort((a, b) => a.t - b.t);
+  });
+  if (list.length) seek(list[0].t);
+}
+/** Moves the playhead to the next (dir 1) or previous (dir -1) marker. */
+export function jumpMarker(dir) {
+  const { project, time } = getState(), list = project.markers || [];
+  const m = dir > 0 ? list.find((x) => x.t > time + 0.01) : [...list].reverse().find((x) => x.t < time - 0.01);
+  if (m) { seek(m.t); toast(m.label); } else toast(list.length ? "No more markers this way" : "No markers yet. Shift+M adds one");
+}
+
 export function zoomTimeline(factor) {
   setState({ zoom: clampZoom(getState().zoom * factor) });
 }

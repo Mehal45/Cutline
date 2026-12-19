@@ -10,6 +10,7 @@ import { tiltLayer } from "./tilt.js";
 import { htmlPreviewFrame } from "./html-clip.js";
 import { needsLiveRoute, routeLive, isRouted } from "./audiofx.js";
 import { levelFor } from "./media-audio.js";
+import { duckGain } from "./duck.js";
 import { meanSpeed, sourceAt, rateAt } from "./speed.js";
 
 // ---------- easing + animation presets (pure functions of time) ----------
@@ -1207,7 +1208,7 @@ function syncInto(project, t, playing, active, waits, outer) {
   const position = (item, lt, el, sourceTime, frozen, muted) => {
     el.muted = muted;
     if (!muted) {
-      const vol = volumeAt(item, lt) * outer.vol;
+      const vol = volumeAt(item, lt) * outer.vol * duckGain(project, item, (item.start || 0) + lt);
       const media = project.media[item.mediaId];
       const level = item.audio?.normalize ? levelFor(media) ?? 1 : 1;
       if (needsLiveRoute(item, vol) || isRouted(el)) routeLive(el, item, vol, level);

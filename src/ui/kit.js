@@ -35,13 +35,17 @@ export const Icon = ({ n, size }) => html`<i class=${"ico icon-" + n} style=${si
 
 /** Volume gain shown in decibels: 1 = 0 dB, 0.5 = -6 dB, 2 = +6 dB, silence = -∞. */
 export const db = (v) => (v < 0.001 ? "-∞ dB" : `${(20 * Math.log10(v)).toFixed(1)} dB`);
+/** A plain number of decibels to turn down by (12 = 12 dB quieter), not a gain like db() above. */
+export const dbDown = Object.assign((v) => `−${Math.round(v)} dB`, { plain: true });
 /** Seconds, e.g. "0.40s". */
 export const secs = (v) => `${v.toFixed(2)}s`;
 
 /** How a value is shown in the number box, worked out from the label formatter ("50%", "12°", "-6 dB", "0.4s", "2×"). */
 export function numberMode(format) {
   const sample = String(format(0.5));
+  if (format.plain) return { show: (v) => Math.round(v), read: (n) => n, unit: "dB", step: 1 };
   if (sample.endsWith("dB")) return {
+    gain: true,
     show: (v) => (v < 0.001 ? -60 : Math.round(20 * Math.log10(v) * 10) / 10),
     read: (n) => (n <= -60 ? 0 : Math.pow(10, n / 20)), unit: "dB", step: 0.5,
   };
@@ -56,7 +60,7 @@ export function numberMode(format) {
  * Volume sliders move in decibels (−60 dB … +20 dB) so quiet and loud settings get the same room on the
  * slider; everything else is linear.
  */
-const isDb = (format) => numberMode(format).unit === "dB";
+const isDb = (format) => !!numberMode(format).gain;
 function rangeProps(format, min, max, step, v) {
   if (!isDb(format)) return { min, max, step, value: v };
   return { min: -60, max: Math.round(20 * Math.log10(max) * 10) / 10, step: 0.5, value: v < 0.001 ? -60 : 20 * Math.log10(v) };
@@ -103,7 +107,7 @@ export function KSlider({ kind, id, path, label, min, max, step = 0.01, fallback
  */
 export function NumBox({ value, min, max, format, onCommit }) {
   const mode = numberMode(format);
-  const lo = mode.unit === "dB" ? -60 : mode.show(min), hi = mode.show(max);
+  const lo = mode.gain ? -60 : mode.show(min), hi = mode.show(max);
   return html`<span class="knum"><${NumInput} step=${mode.step} min=${lo} max=${hi} value=${mode.show(value)}
     onCommit=${(n) => onCommit(Math.max(min, Math.min(max, mode.read(n))))} />${mode.unit && html`<em>${mode.unit}</em>`}</span>`;
 }

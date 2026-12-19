@@ -7,10 +7,10 @@ import {
 import { clipSpeed, TRANSITIONS } from "../engine.js";
 import { hasCurve, sourceAt } from "../speed.js";
 import {
-  pause, seek, splitAtPlayhead, deleteSelection, rippleDelete, duplicateSelection, addText, freezeFrame, splitItemAt,
+  pause, seek, splitAtPlayhead, splitAllAtPlayhead, deleteSelection, rippleDelete, duplicateSelection, addText, freezeFrame, splitItemAt,
   addMediaToTimeline, importFiles, copySettings, pasteSettings, clampZoom, zoomToFit, ZOOM_MIN, ZOOM_MAX, toast, trimToPlayhead, mirrorSelection,
   detachAudio, zoomTimeline, easeSpeedAtCut, neighbour, resetSpeedCurve, toggleMute, applyTransition, setTextSound,
-  copySelection, paste, hasClipboard,
+  copySelection, paste, hasClipboard, addMarker, changeMarker, removeMarker,
 } from "../actions.js";
 import { createCompound, openCompound, closeCompound, breakApart } from "../compound.js";
 import { saveElement, addElement } from "../elements.js";
@@ -867,6 +867,8 @@ export function Timeline() {
         onPointerLeave=${() => getState().hoverTime != null && setState({ hoverTime: null })}>
         <div class="ruler" onPointerDown=${(e) => { e.stopPropagation(); scrub(e); }}>
           ${ticks.map((s) => html`<div class="tick" key=${s} style=${{ left: LABEL + s * zoom }}>${tickLabel(s)}</div>`)}
+          ${(project.markers || []).map((m, i, all) => html`<${Marker} key=${m.id} m=${m} zoom=${zoom} scroller=${scroller}
+            room=${((all[i + 1]?.t ?? total) - m.t) * zoom} />`)}
         </div>
 
         ${effectTracks.map((tr) => html`<div class=${"track lane-effect" + (trackFlags(project, `effect:${tr}`).locked ? " locked" : "") + (trackFlags(project, `effect:${tr}`).hidden ? " hidden" : "")} data-lane="effect" data-track=${tr} key=${"e" + tr}>
@@ -1007,6 +1009,34 @@ function toggleMainMagnet() {
  * the whole timeline. While playing, the timeline follows it: it comes into view when you press play, and
  * once it reaches the middle of the visible area the timeline scrolls along so it stays there.
  */
+/** A named marker on the time ruler: click = jump there, drag = move, double-click = rename, right-click = menu. */
+function Marker({ m, zoom, scroller, room }) {
+  const [naming, setNaming] = useState(false);
+  const save = (e) => { setNaming(false); const v = e.target.value.trim(); if (v && v !== m.label) changeMarker(m.id, { label: v }); };
+  const down = (e) => {
+    e.stopPropagation();
+    if (e.button !== 0 || naming) return;
+    if (getState().playing) pause();
+    const t0 = m.t;
+    dragGesture(e, (ev, dx) => { const t = Math.max(0, t0 + dx / zoom); changeMarker(m.id, { t: +t.toFixed(4) }, true); seek(t); }, { scroll: scroller.current, axis: "x", onClick: () => seek(m.t) });
+  };
+  const menu = (e) => {
+    e.preventDefault(); e.stopPropagation();
+    setState({ ctxMenu: { x: e.clientX, y: e.clientY, items: [
+      { label: "Rename marker", onClick: () => setNaming(true) },
+      { label: "Split everything here", onClick: () => { seek(m.t); splitAllAtPlayhead(); } },
+      "-",
+      { label: "Delete marker", onClick: () => removeMarker(m.id) },
+      { label: "Delete all markers", onClick: () => edit((p) => { p.markers = []; }) },
+    ] } });
+  };
+  return html`<div class=${"marker" + (m.problem ? " problem" : "")} style=${{ left: LABEL + m.t * zoom, maxWidth: naming ? 200 : Math.max(9, room - 2) }}
+    title=${m.label + (m.note ? "\n" + m.note : "")} onPointerDown=${down} onContextMenu=${menu} onDoubleClick=${(e) => { e.stopPropagation(); setNaming(true); }}>
+    ${naming ? html`<input autoFocus defaultValue=${m.label} onFocus=${(e) => e.target.select()} onBlur=${save}
+      onKeyDown=${(e) => { e.stopPropagation(); if (e.key === "Enter") e.target.blur(); if (e.key === "Escape") setNaming(false); }} />` : html`<span>${m.label}</span>`}
+  </div>`;
+}
+
 function Playhead({ scroller, onGrab }) {
   const time = useStore((s) => s.time);
   const zoom = useStore((s) => s.zoom);

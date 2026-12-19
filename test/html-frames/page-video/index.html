@@ -1,0 +1,18 @@
+<!doctype html>
+<!-- Test page: two numbered videos (made by run.mjs: each frame shows its own number as 12 black/white squares), at 60 and
+     25 frames a second, in boxes like real pages have. A <video> reaches the screen apart from the rest of the page. -->
+<html><head><meta charset="utf-8">
+<style>
+  html, body { margin: 0; overflow: hidden }
+  #root { position: relative; width: 1920px; height: 1080px; background: #123 }
+  .box { position: absolute; left: 0; width: 960px; height: 80px; overflow: hidden }
+  .box video { position: absolute; left: 0; top: 0; width: 1600px; height: 900px }
+  .more { position: absolute; left: 40px; top: 300px; width: 1300px; height: 700px; border-radius: 40px; overflow: hidden }
+  .more video { width: 100%; height: 100%; object-fit: cover }
+</style></head><body>
+<div id="root" data-composition-id="main" data-start="0" data-width="1920" data-height="1080" data-fps="60" data-duration="10">
+  <div class="box" style="top:0"><video id="a" class="clip" src="a.mp4" muted playsinline data-start="0" data-duration="10" data-track-index="1"></video></div>
+  <div class="box" style="top:80px"><video id="b" class="clip" src="b.mp4" muted playsinline data-start="0" data-duration="10" data-track-index="2"></video></div>
+  <div class="more"><video id="c" class="clip" src="a.mp4" muted playsinline data-start="0" data-duration="10" data-track-index="3"></video></div>
+</div>
+</body></html>

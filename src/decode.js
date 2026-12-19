@@ -2,7 +2,7 @@
 // Each export segment gets its own decoder that only moves forward in time, so every frame
 // is decoded once instead of seeking a <video> element per frame.
 import { createFile, DataStream, Endianness } from "mp4box";
-import { byteSource, indexMatroska, mkvSamples, indexMp4, mp4Samples, loadData, dropData } from "./bigfile.js";
+import { byteSource, indexMatroska, mkvSamples, indexMp4, mp4Samples, editStart, loadData, dropData } from "./bigfile.js";
 
 const demuxCache = new Map(); // mediaId -> Promise<{config, samples} | null>
 
@@ -94,7 +94,7 @@ export function startScans(getState, setState) {
 /** Big file: an index of where every frame is; SegmentDecoder reads frames from disk as it goes. */
 async function demuxLazy(src) {
   const head = await src.read(0, 4);
-  let config = null, samples = [];
+  let config = null, samples = [], colorSpace;
   if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) {
     const index = await indexMatroska(src);
     const v = index.tracks.find((t) => t.type === 1);
@@ -111,12 +111,13 @@ async function demuxLazy(src) {
       codedWidth: track.video.width, codedHeight: track.video.height,
       description: codecDescription(index.mp4.getTrackById(track.id)),
     };
+    colorSpace = codecColors(index.mp4.getTrackById(track.id));
     samples = mp4Samples(index, track.id);
   }
   if (!samples.length) return null;
   const support = await VideoDecoder.isConfigSupported(config).catch(() => ({ supported: false }));
   if (!support.supported) return null;
-  return { config, samples, src, lazy: true };
+  return { config, samples, src, lazy: true, colorSpace };
 }
 
 /**
@@ -151,11 +152,12 @@ async function demuxFile(file) {
   if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) return demuxMatroska(buf);
   const result = await new Promise((resolve, reject) => {
     const mp4 = createFile();
-    let track = null;
+    let track = null, movie = 0;
     const samples = [];
     mp4.onError = (e) => reject(new Error(String(e)));
     mp4.onReady = (info) => {
       track = info.videoTracks[0];
+      movie = info.timescale;
       if (!track) return resolve(null);
       mp4.setExtractionOptions(track.id, null, { nbSamples: Infinity });
       mp4.start();
@@ -167,10 +169,10 @@ async function demuxFile(file) {
     // All sample callbacks fire synchronously for an in-memory file.
     if (!track) return resolve(null);
     const trak = mp4.getTrackById(track.id);
-    resolve({ track, trak, samples });
+    resolve({ track, trak, samples, from: editStart(trak, movie) });
   });
   if (!result) return null;
-  const { track, trak, samples } = result;
+  const { track, trak, samples, from } = result;
   const config = {
     codec: track.codec.startsWith("vp08") ? "vp8" : track.codec,
     codedWidth: track.video.width,
@@ -180,14 +182,26 @@ async function demuxFile(file) {
   const support = await VideoDecoder.isConfigSupported(config).catch(() => ({ supported: false }));
   if (!support.supported || !samples.length) return null;
   return {
-    config,
+    config, colorSpace: codecColors(trak),
     samples: samples.map((s) => ({
       key: s.is_sync,
-      ts: (s.cts * 1e6) / s.timescale,
+      ts: (s.cts * 1e6) / s.timescale - from,
       dur: (s.duration * 1e6) / s.timescale,
       data: s.data,
     })),
   };
+}
+
+/** The colour tags of an MP4 (colr box) as WebCodecs names them, or undefined. */
+function codecColors(trak) {
+  for (const entry of trak.mdia.minf.stbl.stsd.entries) {
+    const c = entry.colr || (entry.boxes || []).find((b) => b.type === "colr");
+    if (c?.colour_type !== "nclx") continue;
+    const primaries = { 1: "bt709", 5: "bt470bg", 6: "smpte170m" }[c.colour_primaries], transfer = { 1: "bt709", 6: "smpte170m", 13: "iec61966-2-1" }[c.transfer_characteristics];
+    const matrix = { 0: "rgb", 1: "bt709", 5: "bt470bg", 6: "smpte170m" }[c.matrix_coefficients];
+    if (primaries && transfer && matrix) return { primaries, transfer, matrix, fullRange: !!c.full_range_flag };
+  }
+  return undefined;
 }
 
 /** The avcC/hvcC/vpcC/av1C box payload WebCodecs needs as `description`. */

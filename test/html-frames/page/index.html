@@ -1,0 +1,91 @@
+<!doctype html>
+<!-- Test page: every frame shows its own number, three times, as 12 black/white squares each (see decode() in run.cjs):
+     row 0 drawn by WebGL after a lot of GPU work, row 1 by a 2D canvas, row 2 by plain HTML. -->
+<html><head><meta charset="utf-8">
+<style>
+  html, body { margin: 0; overflow: hidden }
+  #root { position: relative; width: 1080px; height: 1920px }
+  #gl { position: absolute; left: 0; top: 0 }
+  #c2d { position: absolute; left: 0; top: 80px }
+  #dom { position: absolute; left: 0; top: 160px; display: flex }
+  #dom i { width: 80px; height: 80px }
+</style></head><body>
+<div id="root" data-composition-id="main" data-start="0" data-width="1080" data-height="1920" data-duration="20">
+  <canvas id="gl" width="1080" height="1920"></canvas>
+  <canvas id="c2d" width="960" height="80"></canvas>
+  <div id="dom"></div>
+</div>
+<script>
+const FPS = 30, BITS = 12, DURATION = 20;
+const q = new URLSearchParams(location.search);
+const gl = document.getElementById("gl").getContext("webgl2", { antialias: false, preserveDrawingBuffer: true });
+if (!gl) throw new Error("no WebGL2");
+const VS = `#version 300 es
+in vec2 p; void main() { gl_Position = vec4(p, 0., 1.); }`;
+const HEAVY = `#version 300 es
+precision highp float; uniform float t; uniform sampler2D prev; out vec4 o;
+void main() { vec2 u = gl_FragCoord.xy / vec2(1080., 1920.); float s = 0.;
+  for (int i = 0; i < 60; i++) { s += sin(u.x * float(i) + t) * cos(u.y * float(i) - t); }
+  o = vec4(mix(texture(prev, u).rgb, vec3(.5 + .5 * sin(s), .5 + .5 * cos(s), fract(t)), .5), 1.); }`;
+const OUT = `#version 300 es
+precision highp float; uniform int n; uniform sampler2D prev; out vec4 o;
+void main() { vec2 px = vec2(gl_FragCoord.x, 1920. - gl_FragCoord.y);
+  int b = int(px.x / 80.);
+  if (px.y < 80. && b < ${BITS}) o = vec4(vec3(float((n >> b) & 1)), 1.);
+  else o = vec4(texture(prev, gl_FragCoord.xy / vec2(1080., 1920.)).rgb, 1.); }`;
+function program(fs) {
+  const p = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, fs]]) {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    gl.attachShader(p, s);
+  }
+  gl.bindAttribLocation(p, 0, "p"); gl.linkProgram(p);
+  return p;
+}
+const heavy = program(HEAVY), out = program(OUT);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+const targets = [0, 1].map(() => {
+  const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1080, 1920, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  return { tex, fb };
+});
+const ctx = document.getElementById("c2d").getContext("2d");
+const dom = document.getElementById("dom");
+for (let i = 0; i < BITS; i++) dom.appendChild(document.createElement("i"));
+
+// How much work a frame is changes from frame to frame (like motion blur that's only on while the camera moves),
+// so the pictures get taken at many different moments: whether one is late depends on the timing.
+const PASSES = Number(q.get("passes") || window.__passes || 24);
+function draw(t) {
+  const n = Math.round(t * FPS), passes = 1 + (n * 37) % PASSES;
+  gl.viewport(0, 0, 1080, 1920);
+  let last = targets[1];
+  for (let i = 0; i < passes; i++) {
+    const to = targets[i % 2];
+    gl.useProgram(heavy); gl.bindFramebuffer(gl.FRAMEBUFFER, to.fb); gl.bindTexture(gl.TEXTURE_2D, last.tex);
+    gl.uniform1f(gl.getUniformLocation(heavy, "t"), t + i / passes / FPS);
+    gl.drawArrays(gl.TRIANGLES, 0, 3); last = to;
+  }
+  gl.useProgram(out); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.bindTexture(gl.TEXTURE_2D, last.tex);
+  gl.uniform1i(gl.getUniformLocation(out, "n"), n);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  // Waits for the GPU, as heavy pages do. It doesn't stop late pictures: without it, this page never had one.
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+  for (let i = 0; i < BITS; i++) {
+    const c = (n >> i) & 1 ? "#fff" : "#000";
+    ctx.fillStyle = c; ctx.fillRect(i * 80, 0, 80, 80);
+    dom.children[i].style.background = c;
+  }
+}
+draw(0);
+window.__hf = window.__hf || {};
+window.__hf.duration = DURATION;
+window.__hf.seek = draw;
+</script>
+</body></html>

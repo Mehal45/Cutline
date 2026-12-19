@@ -5,6 +5,7 @@ const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const os = require("node:os");
 const { Readable } = require("node:stream");
 const { setupUpdates } = require("./updater.cjs");
 const { setupHtmlClips } = require("./html-clip.cjs");
@@ -378,8 +379,10 @@ ipcMain.handle("cutline:export-begin", async (e, name) => {
     if (r.canceled || !r.filePath) return null;
     target = r.filePath;
   }
-  const id = crypto.randomUUID();
-  openExports.set(id, { fh: await fs.promises.open(target, "w"), path: target });
+  // Written next to the target first: a cancelled export never harms the file that was there, and that file can
+  // still be read while it is being updated.
+  const id = crypto.randomUUID(), part = target + ".part";
+  openExports.set(id, { fh: await fs.promises.open(part, "w"), path: part, target });
   return { id, path: target };
 });
 ipcMain.handle("cutline:export-write", async (_e, id, data, position) => {
@@ -393,7 +396,16 @@ ipcMain.handle("cutline:export-end", async (_e, id, abort) => {
   if (!x) return;
   openExports.delete(id);
   await x.fh.close().catch(() => {});
-  if (abort) await fs.promises.unlink(x.path).catch(() => {});
+  if (abort) { await fs.promises.unlink(x.path).catch(() => {}); return; }
+  if (!x.target) return;
+  for (let n = 0; ; n++) { // a player that still has the old file open blocks this for a moment
+    try { await fs.promises.rename(x.path, x.target); return; }
+    catch (e) { if (n >= 20) throw new Error(`The video is ready but ${path.basename(x.target)} is open in another program. It was saved as ${path.basename(x.path)}.`); await new Promise((r) => setTimeout(r, 250)); }
+  }
+});
+ipcMain.handle("cutline:pick-video", async (e) => {
+  const r = await dialog.showOpenDialog(BrowserWindow.fromWebContents(e.sender), { title: "Choose the earlier export", filters: [{ name: "MP4 video", extensions: ["mp4"] }], properties: ["openFile"] });
+  return r.canceled ? null : r.filePaths[0] || null;
 });
 
 /** Saved files (exported MP4 / PNG / WAV): straight into Settings › Export folder, or a Save dialog starting there. */
@@ -425,11 +437,32 @@ async function runHeadless() {
   openExports.set(id, { fh: await fs.promises.open(part, "w"), path: part });
   const text = await fs.promises.readFile(headless.project, "utf8");
   let lastPct = -1;
-  ipcMain.handle("cutline:headless-job", () => ({ text, path: headless.project, exportId: id, opts: headless.opts }));
+  // Nothing new for STALL seconds (the graphics process died, the memory ran out...): stop with an error, so a
+  // script or a person never waits on an export that will not finish. --opts {"stall":0} turns it off.
+  const STALL = Number(headless.opts.stall ?? 180);
+  let lastSign = Date.now(), gpuGone = "";
+  app.on("child-process-gone", (_e, d) => {
+    if (d.type !== "GPU") return;
+    gpuGone = ` after the graphics process stopped (${d.reason})`;
+    process.stderr.write(`The graphics process stopped (${d.reason}); trying to go on\n`);
+  });
+  if (STALL > 0) setInterval(async () => {
+    if (Date.now() - lastSign < STALL * 1000) return;
+    lastSign = Infinity;
+    const x = openExports.get(id);
+    openExports.delete(id);
+    await x?.fh.close().catch(() => {});
+    await fs.promises.rm(part, { force: true }).catch(() => {});
+    fail(`The export stopped moving at ${Math.max(0, lastPct)}%${gpuGone}. Free memory: ${(os.freemem() / 2 ** 30).toFixed(1)} GB. Close other heavy programs and export again.`);
+  }, 2000);
+  if (os.freemem() < 2 * 2 ** 30) process.stderr.write(`Low memory: ${(os.freemem() / 2 ** 30).toFixed(1)} GB free. The export may be slow or fail.\n`);
+  ipcMain.handle("cutline:headless-job", () => ({ text, path: headless.project, exportId: id, opts: headless.opts, part }));
   ipcMain.on("cutline:headless-progress", (_e, p) => {
+    lastSign = Date.now();
     const pct = Math.floor(p * 100);
     if (pct !== lastPct) { lastPct = pct; say(`PROGRESS ${p.toFixed(3)}`); }
   });
+  ipcMain.on("cutline:headless-say", (_e, m) => { lastSign = Date.now(); say(String(m)); });
   ipcMain.on("cutline:headless-log", (_e, m) => process.stderr.write(String(m) + "\n"));
   ipcMain.on("cutline:headless-done", async (_e, err) => {
     if (err) { await fs.promises.rm(part, { force: true }).catch(() => {}); return fail(err); }

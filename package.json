@@ -1,7 +1,7 @@
 {
   "name": "cutline",
   "productName": "Cutline",
-  "version": "1.26.2",
+  "version": "1.27.0",
   "description": "Free, open-source CapCut-style video editor: multi-track timeline, keyframes, 57 effects, filters, background removal, auto-captions, text-to-speech, voice effects and 4K export.",
   "author": "Mehal45",
   "homepage": "https://github.com/Mehal45/Cutline",
@@ -11,6 +11,9 @@
   "scripts": {
     "start": "electron .",
     "web": "node server.mjs --open",
+    "test": "node test/duck.test.mjs && node test/export.test.mjs",
+    "test:export": "node test/export/run.mjs",
+    "test:html-frames": "node test/html-frames/run.mjs",
     "dist:win": "electron-builder --win --publish never",
     "dist:mac": "electron-builder --mac --publish never"
   },

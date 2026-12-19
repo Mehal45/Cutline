@@ -117,6 +117,9 @@ function runCutline(projectFile, out, opts, extraArgs = null) {
         if (line.startsWith("PROGRESS ")) job.progress = +line.slice(9);
         else if (line.startsWith("DONE ") || (extraArgs && !out && line.startsWith("SAVED "))) { job.status = "done"; job.progress = 1; }
         else if (line.startsWith("IMPORTED ")) job.imported = line.slice(9);
+        else if (line.startsWith("UPDATED ")) job.updated = line.slice(8).trim();
+        else if (line.startsWith("CHECKED ")) job.checked = line.slice(8).trim();
+        else if (line.startsWith("PROBLEM ")) { const [, t, what] = /^PROBLEM (\S+) (.*)$/.exec(line.trim()) || []; (job.problems ??= []).push({ t: +t, label: what }); }
         else if (line.startsWith("ERROR ")) { job.status = "error"; job.error = line.slice(6); }
       }
     });
@@ -165,7 +168,7 @@ server.registerTool("add_media", {
 const CLIP_PROPS = "Optional clip props: transform {x,y,scale,rotation}; crop {l,t,r,b} (0-1); mask {shape:'rect'|'circle'|..., x,y,w,h (0-1 of the clip frame), radius 0-1, feather %, invert}; " +
   "shadow {blur,x,y,color,opacity}; border {width,color}; tiltX/tiltY (deg) + perspective (px, default 2400); opacity; blend; cutout {mode:'person',feather}; " +
   "keyframes {prop:[{t,v,ease}]} with t from the clip start, props x,y,scale,rotation,opacity,tiltX,tiltY,volume,mask.x/y/w/h/radius,...; " +
-  "ease: linear|easeInOut|easeIn|easeOut|smooth|backOut|hold; anim {in:{type,dur},out:{type,dur}}; transition {type,dur} (main only, into this clip); speed; audio {volume,fadeIn,fadeOut}; fx; adjust; filter.";
+  "ease: linear|easeInOut|easeIn|easeOut|smooth|backOut|hold; anim {in:{type,dur},out:{type,dur}}; transition {type,dur} (main only, into this clip); speed; audio {volume,fadeIn,fadeOut,duck (dB quieter while someone talks, for music: 12 is a good start),role 'voice'|'other' (does music duck for this clip)}; fx; adjust; filter.";
 
 server.registerTool("add_clip", {
   description: "Add a video/image clip. track 'main' = the back-to-back main track (appended, or inserted at `index`); 'overlay' = a layer at `start` on overlay track `layer`. " + CLIP_PROPS,
@@ -347,7 +350,7 @@ server.registerTool("get_project", {
     main: p.main.map((c, i) => ({ ...short(c), start: +st[i].toFixed(3), keyframed: Object.keys(c.keyframes || {}) })),
     overlays: p.overlays.map((o) => ({ ...short(o), keyframed: Object.keys(o.keyframes || {}) })),
     texts: p.texts.map((t) => ({ id: t.id, text: t.text, start: t.start, dur: t.dur, x: t.x, y: t.y, behind: !!t.behind, track: t.track })),
-    audio: p.audio.map(short), effects: p.effects.map(short), backgrounds: p.backgrounds,
+    audio: p.audio.map(short), effects: p.effects.map(short), backgrounds: p.backgrounds, markers: (p.markers || []).map((m) => ({ t: m.t, label: m.label })),
   });
 });
 
@@ -370,7 +373,9 @@ server.registerTool("render_frame", {
 server.registerTool("export", {
   description: "Export the project to MP4 in the background (no window). Returns a jobId; poll export_status. " +
     "opts: fps, res (short side, e.g. 1080 / 1440 / 2160) or width+height, codec avc|hevc|av1|vp9, quality max|high|standard|small or customKbps, encoder hardware|software, smooth {method,blur}, " +
-    "draft: true (half size, small file: a quick review copy), from / to (seconds: export only that part, e.g. the stretch that changed).",
+    "draft: true (half size, small file: a quick review copy), from / to (seconds: export only that part). " +
+    "base: <an earlier full export of this project, same size, fps and codec> + ranges: [[from,to],...] = make the whole video again but draw only those seconds; the rest is copied " +
+    "(ranges: [] = only new sound). Every export is checked afterwards: export_status gives checked and problems [{t,label,note}] (check:false turns it off).",
   inputSchema: { project: P, out: z.string(), opts: any.optional() },
 }, async ({ project, out, opts }) => {
   const job = runCutline(project, abs(out), opts || {});
@@ -384,8 +389,18 @@ server.registerTool("export_status", {
   const job = jobs.get(jobId);
   if (!job) throw new Error("Unknown job " + jobId);
   if (wait && job.status === "running") await Promise.race([job.done, new Promise((r) => setTimeout(r, timeout * 1000))]);
-  return ok({ jobId, status: job.status, progress: +job.progress.toFixed(3), out: job.out, error: job.error, ...(job.imported ? { imported: job.imported } : {}),
+  return ok({ jobId, status: job.status, progress: +job.progress.toFixed(3), out: job.out, error: job.error, ...(job.imported ? { imported: job.imported } : {}), ...(job.updated ? { updated: job.updated } : {}), ...(job.checked ? { checked: job.checked, problems: job.problems || [] } : {}),
     seconds: +(job.seconds ?? (Date.now() - job.started) / 1000).toFixed(1) });
+});
+
+server.registerTool("set_markers", {
+  description: "Named points on the time ruler, e.g. one per scene. Replaces the project's markers; [] removes them. get_project lists them.",
+  inputSchema: { project: P, markers: z.array(z.object({ t: z.number(), label: z.string() })) },
+}, async ({ project, markers }) => {
+  const p = load(project);
+  p.markers = markers.map((m) => ({ id: "k" + uid(), t: m.t, label: m.label })).sort((a, b) => a.t - b.t);
+  save(project, p);
+  return ok({ markers: p.markers });
 });
 
 server.registerTool("import_hyperframes", {

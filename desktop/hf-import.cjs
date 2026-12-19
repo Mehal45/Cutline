@@ -43,7 +43,11 @@ const SCAN = `(() => {
     volume: num(el, "data-volume", el.volume ?? 1), hasAudio: el.tagName === "AUDIO" || el.getAttribute("data-has-audio") === "true",
     duration: el.duration || 0, vw: el.videoWidth || 0, vh: el.videoHeight || 0,
   }));
-  return { width: num(root, "data-width", 1920), height: num(root, "data-height", 1080), duration: num(root, "data-duration", window.__player?.getDuration?.() || 0), media };
+  // Scenes: compositions inside the main one, and elements the page names itself (data-marker="Intro").
+  const named = [...root.querySelectorAll("[data-composition-id][data-start], [data-composition-src][data-start], [data-marker]")].filter((el) => el !== root)
+    .map((el) => ({ t: num(el, "data-start", NaN), label: el.getAttribute("data-marker") || el.getAttribute("data-label") || el.id || el.getAttribute("data-composition-id") || "Scene" }))
+    .filter((m) => Number.isFinite(m.t));
+  return { markers: named, width: num(root, "data-width", 1920), fps: num(root, "data-fps", 0), height: num(root, "data-height", 1080), duration: num(root, "data-duration", window.__player?.getDuration?.() || 0), media };
 })()`;
 
 // Runs in the page: where a video's picture is at the current time (its natural frame mapped through every
@@ -72,6 +76,15 @@ const PLACE = `((selectors, W, H) => {
       transform: cs.transform, transformOrigin: cs.transformOrigin });
     const p = [...probe.children].map((c) => { const r = c.getBoundingClientRect(); return [(r.left - rootRect.left) / k, (r.top - rootRect.top) / k]; });
     let opacity = 1, shown = true, blur2 = 0, other = "";
+    // A box around the video that cuts part of it off (a rounded card, a strip): only the page can draw it like that.
+    const r0 = el.getBoundingClientRect(), on = { l: Math.max(r0.left, rootRect.left), t: Math.max(r0.top, rootRect.top), r: Math.min(r0.right, rootRect.right), b: Math.min(r0.bottom, rootRect.bottom) };
+    let cut = false;
+    for (let e = el.parentElement; e && !e.hasAttribute("data-composition-id") && e !== document.body; e = e.parentElement) {
+      const s3 = getComputedStyle(e);
+      if (s3.overflowX === "visible" && s3.overflowY === "visible" && s3.clipPath === "none") continue;
+      const b = e.getBoundingClientRect(), m = 2 * k;
+      if (b.left > on.l + m || b.top > on.t + m || b.right < on.r - m || b.bottom < on.b - m) cut = true;
+    }
     for (let e = el; e && e.nodeType === 1; e = e.parentElement) {
       const s2 = getComputedStyle(e);
       opacity *= parseFloat(s2.opacity);
@@ -81,7 +94,7 @@ const PLACE = `((selectors, W, H) => {
         if (m[1] === "blur") blur2 += parseFloat(m[2]) ** 2; else other ||= m[0];
       }
     }
-    return { p, opacity: shown ? opacity : 0, box: [el.offsetWidth, el.offsetHeight], fit: cs.objectFit, blur: Math.sqrt(blur2), other };
+    return { p, opacity: shown ? opacity : 0, box: [el.offsetWidth, el.offsetHeight], fit: cs.objectFit, blur: Math.sqrt(blur2), other, cut: cut && shown && opacity > 0 && on.r > on.l && on.b > on.t };
   });
 })`;
 
@@ -91,7 +104,7 @@ const SPLIT = `((cutSel) => {
   const cut = document.querySelector(cutSel);
   const root = document.querySelector("[data-composition-id]") || document.body;
   const z = (e) => { const v = parseInt(getComputedStyle(e).zIndex, 10); return Number.isFinite(v) ? v : 0; };
-  const above = [], below = [];
+  const above = [], below = [], holders = [];
   for (let node = cut; node && node !== root && node.parentElement; node = node.parentElement) {
     const sibs = [...node.parentElement.children];
     const me = sibs.indexOf(node);
@@ -102,8 +115,9 @@ const SPLIT = `((cutSel) => {
       (isAbove ? above : below).push(window.__cutlineSel(s));
     });
     if (node.parentElement === root) break;
+    holders.push(window.__cutlineSel(node.parentElement));
   }
-  return { above, below };
+  return { above, below, holders };
 })`;
 
 const decompose = (pl, sw, sh, W, H) => {
@@ -135,11 +149,13 @@ async function importHyperframes(indexPath, opts = {}, log = () => {}) {
     // Wait for the media's sizes and lengths.
     let info = null;
     for (let i = 0; i < 100; i++) {
+      // Opening the page drew its videos on canvases and hid the videos themselves (html-clip.cjs): measure the page as it was written.
+      await htmlClipEval(full.id, `document.querySelectorAll("canvas[data-cutline-video]").forEach((c) => c.remove()); document.querySelectorAll("video[data-cutline-drawn]").forEach((v) => v.removeAttribute("data-cutline-drawn")); 0`);
       info = await htmlClipEval(full.id, SCAN);
       if (info.media.every((m) => m.tag === "audio" ? m.duration > 0 : m.vw > 0)) break;
       await new Promise((r) => setTimeout(r, 150));
     }
-    const W = info.width, H = info.height, DUR = info.duration || full.duration, FPS = opts.fps || 30;
+    const W = info.width, H = info.height, DUR = info.duration || full.duration, FPS = opts.fps || (info.fps >= 10 && info.fps <= 120 ? info.fps : 30); // the page's own frame rate (data-fps)
     const abs = (src) => path.resolve(dir, decodeURI(src.replace(/^\.?\//, "")));
     const videos = info.media.filter((m) => m.tag === "video" && m.src && fs.existsSync(abs(m.src)));
     for (const v of videos) { v.file = abs(v.src); v.alpha = webmHasAlpha(v.file); if (!Number.isFinite(v.dur)) v.dur = Math.max(0, (v.duration || DUR) - v.mediaStart); }
@@ -153,12 +169,12 @@ async function importHyperframes(indexPath, opts = {}, log = () => {}) {
       if (!live.length) continue;
       await htmlClipEval(full.id, `(window.__hf && typeof window.__hf.seek === "function") ? window.__hf.seek(${t}) : window.__player.renderSeek(${t}); 0`);
       const res = await htmlClipEval(full.id, `${PLACE}(${JSON.stringify(live.map((v) => v.sel))}, ${W}, ${H})`);
-      live.forEach((v, i) => res[i] && tracks.get(v.sel).push({ t, ...decompose(res[i], v.vw || W, v.vh || H, W, H) }));
+      live.forEach((v, i) => { if (!res[i]) return; tracks.get(v.sel).push({ t, ...decompose(res[i], v.vw || W, v.vh || H, W, H) }); if (res[i].cut) v.cut = true; });
       if (f % 150 === 0) log(`PROGRESS_IMPORT ${(f / frames).toFixed(3)}`);
     }
 
     // Native in Cutline: transparent cut-outs, and footage that fills most of the frame at some point.
-    const candidates = videos.filter((v) => v.id && (v.alpha || Math.max(0, ...tracks.get(v.sel).map((s) => s.area)) >= 0.85 * W * H));
+    const candidates = videos.filter((v) => v.id && (v.alpha || !v.cut && Math.max(0, ...tracks.get(v.sel).map((s) => s.area)) >= 0.85 * W * H));
     await htmlClipEval(full.id, `${JSON.stringify(candidates.map((v) => v.sel))}.forEach((s) => { const e = document.querySelector(s); if (e) e.__cutlineNative = true; }); 0`);
     // Footage plays natively only when nothing in the page paints under it (Cutline draws it below every
     // layer); a full-screen B-roll on top of the speaker stays in the HTML layer, in its HyperFrames order.
@@ -217,8 +233,9 @@ async function importHyperframes(indexPath, opts = {}, log = () => {}) {
       html({ drop, hide: split.above }, track++);
       for (const v of cutouts) overlays.push(clipFor(v, track));
       track++;
-      html({ drop, hide: split.below }, track++);
-    } else html({ drop, hide: [] }, track++);
+      // The boxes the cut-out sits in are in both layers; in the front one their own background would cover it.
+      html({ drop, hide: split.below, clear: split.holders }, track++);
+    } else html({ drop, hide: [], ...(native.length ? {} : { opaque: true }) }, track++); // the whole page: with its own background
     // Sound.
     let at = 0;
     for (const a of info.media.filter((m) => m.tag === "audio" && m.src && fs.existsSync(abs(m.src)))) {
@@ -230,8 +247,12 @@ async function importHyperframes(indexPath, opts = {}, log = () => {}) {
       const file = path.resolve(f);
       audio.push({ id: uid("a"), mediaId: addMedia(file, "audio", { duration: DUR, w: 0, h: 0 }), track: at++, start: 0, in: 0, dur: DUR, audio: { volume: 1 } });
     }
+    const markers = [];
+    for (const m of [...(info.markers || [])].sort((a, b) => a.t - b.t)) {
+      if (m.t < DUR && !markers.some((x) => Math.abs(x.t - m.t) < 0.02)) markers.push({ id: uid("k"), t: +m.t.toFixed(4), label: String(m.label).slice(0, 60) });
+    }
     log(`IMPORTED ${footage.length} footage, ${cutouts.length} cut-out, ${split ? 2 : 1} HTML layer(s), ${audio.length} audio`);
-    return { app: "Cutline", version: 1, savedAt: new Date().toISOString(), project: { width: W, height: H, fps: FPS, media, main, texts: [], overlays, audio, effects: [], backgrounds: [] } };
+    return { app: "Cutline", version: 1, savedAt: new Date().toISOString(), project: { width: W, height: H, fps: FPS, media, main, texts: [], overlays, audio, effects: [], backgrounds: [], ...(markers.length ? { markers } : {}) } };
   } finally {
     closeHtmlClip(full.id);
   }

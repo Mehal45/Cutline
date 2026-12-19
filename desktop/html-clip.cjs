@@ -80,16 +80,20 @@ const clips = new Map(); // id -> { win, server, root, entry, width, height, dur
  * Makes the page transparent and loads the runtime first, before the composition's own scripts.
  * layer = { hide: [css selectors], drop: [element ids] } turns a full composition into one layer of it: hidden
  * elements stay in the page (their animations still run) but don't paint; dropped elements (usually <video>s
- * that Cutline plays itself) are removed so the page never decodes them.
+ * that Cutline plays itself) are removed so the page never decodes them; clear: [css selectors] keep their
+ * children but lose their own background, border and shadow (boxes around something Cutline draws behind this layer).
  */
 function prepareHtml(html, layer = {}) {
   for (const id of layer.drop || []) {
     const safe = String(id).replace(/[^\w-]/g, "");
     html = html.replace(new RegExp(`<(video|audio|img)\\b[^>]*\\bid="${safe}"[^>]*>(\\s*</\\1>)?`, "gi"), "");
   }
-  const hide = (layer.hide || []).filter((x) => typeof x === "string" && !/[{}<]/.test(x));
-  const head = `<script src="/__cutline_hf_runtime.js"></script><style>html,body,#root,[data-composition-id]{background:transparent!important}`
-    + (hide.length ? `${hide.join(",")}{opacity:0!important}` : "") + `</style>`;
+  const safeList = (l) => (l || []).filter((x) => typeof x === "string" && !/[{}<]/.test(x));
+  const hide = safeList(layer.hide), clear = safeList(layer.clear);
+  const head = `<script src="/__cutline_hf_runtime.js"></script><style>${layer.opaque ? "" : "html,body,#root,[data-composition-id]{background:transparent!important}"}video[data-cutline-drawn]{opacity:0!important}`
+    + (hide.length ? `${hide.join(",")}{opacity:0!important}` : "")
+    + (clear.length ? `${clear.join(",")}{background:none!important;border-color:transparent!important;box-shadow:none!important;outline-color:transparent!important;backdrop-filter:none!important}${clear.map((x) => x + "::before").join(",")}{opacity:0!important}` : "")
+    + `</style>`;
   return /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (m) => m + head) : head + html;
 }
 
@@ -179,7 +183,17 @@ async function openOne(file, layer = {}, scale = 1) {
     win.destroy(); server.close();
     throw new Error("The HTML clip didn't start (no HyperFrames timeline found): " + file + " | " + state + " | " + log.join(" | "));
   }
-  const one = { win, server, width, height, duration, busy: Promise.resolve(), pending: 0 };
+  // A page can say it's still building (window.__hf.buildReady: clip frames, 3D models, shaders). Each window loads
+  // on its own, so each one has to wait: otherwise the slower windows hand back black frames at the start.
+  const built = await win.webContents.executeJavaScript(`Promise.race([
+    Promise.all(Object.values(window.__hf?.buildReady || {})).then(() => "ok", (e) => "failed: " + e),
+    new Promise((r) => setTimeout(() => r("timed out after 120 s"), 120000)),
+  ])`).catch((e) => "failed: " + e);
+  if (built !== "ok") {
+    win.destroy(); server.close();
+    throw new Error("The HTML clip didn't finish loading (" + built + "): " + file);
+  }
+  const one = { win, server, width, height, scale, duration, busy: Promise.resolve(), pending: 0 };
   // Warm up before the first real frame. A page that has only just loaded can still be fetching or decoding its
   // images, and its first capture can come back empty. And a tween with a relative value ("+=10") takes its
   // start the first time the playhead reaches it, so it depends on which times were seeked before: going to the
@@ -220,32 +234,161 @@ async function frame(id, t) {
   return run;
 }
 
-let TIMEOUTS = 0;
-process.on("exit", () => { if (process.env.CUTLINE_PROF) console.log("PAINT TIMEOUTS", TIMEOUTS); });
+// Is a captured picture really the one for this seek? capturePage() can hand back the whole picture from before
+// the seek, even after several 'paint' events (they don't say what was painted). So each seek also shows a small
+// code of its own in the top left corner: MARK x MARK squares of CELL real pixels, black or white. Once a picture
+// has it, the seek has reached the screen (a page's HTML and its canvases are always from the same moment in one
+// picture). Then the code is taken away, and the first picture without it is newer still: that's the frame.
+const MARK = 4, CELL = 4, MARK_PX = MARK * CELL;
+const MARK_WAIT = 30000; // ms for each of the two steps; after that it's an error, never an old picture
+let codes = 0;
+/** 16 bits, different for each of the 65,534 seeks before it comes round again (never all black or all white). */
+function nextCode() {
+  let code;
+  do code = (++codes * 40503) & 0xffff; while (code === 0 || code === 0xffff);
+  return code;
+}
+const SHOW_MARK = (code, scale) => `{
+  document.querySelector("cutline-frame-mark")?.remove();
+  const m = document.createElement("cutline-frame-mark"), px = ${CELL / scale};
+  m.style.cssText = "all:initial!important;position:fixed!important;left:0!important;top:0!important;width:" + px * ${MARK} + "px!important;height:" + px * ${MARK} + "px!important;z-index:2147483647!important;pointer-events:none!important";
+  for (let i = 0; i < ${MARK * MARK}; i++) {
+    const c = document.createElement("cutline-frame-cell");
+    c.style.cssText = "all:initial!important;position:absolute!important;width:" + px + "px!important;height:" + px + "px!important;left:" + (i % ${MARK}) * px + "px!important;top:" + Math.floor(i / ${MARK}) * px + "px!important;background:" + ((${code} >> i) & 1 ? "#fff" : "#000") + "!important";
+    m.appendChild(c);
+  }
+  document.documentElement.appendChild(m);
+}`;
+// When only an opacity or a transform changed, Chromium keeps the drawing it has and just updates the numbers. It can get
+// that wrong: a word fading in inside an overflow:hidden box disappeared the moment its opacity reached 1, and stayed
+// away. Switching the whole page between opacity 1 and 0.9999 (no visible difference) makes it draw every picture anew.
+const DRAW_ANEW = `{
+  const r = document.documentElement.style, was = window.__cutlineAnew;
+  if (was) { r.opacity = ""; window.__cutlineAnew = false; }
+  else if (getComputedStyle(document.documentElement).opacity === "1") { r.opacity = "0.9999"; window.__cutlineAnew = true; }
+}`;
+// A <video> reaches the screen on its own path, not together with the page: its picture can still be the one from
+// before the seek when the rest of the page (and the code above) is already new. So the page shows a canvas in place of
+// each video, filled with the video's frame in the same animation frame as the code: both arrive in one picture.
+const DRAW_VIDEOS = `{
+  const same = ["position", "zIndex", "transform", "transformOrigin", "translate", "rotate", "scale", "perspective", "backfaceVisibility", "objectFit", "objectPosition", "opacity", "visibility",
+    "borderTop", "borderRight", "borderBottom", "borderLeft", "borderTopLeftRadius", "borderTopRightRadius", "borderBottomLeftRadius", "borderBottomRightRadius", "boxShadow", "filter", "clipPath",
+    "maskImage", "maskSize", "maskPosition", "maskRepeat", "maskComposite", "maskMode", "maskOrigin", "maskClip", "mixBlendMode", "backgroundColor", "offsetPath", "offsetDistance", "offsetRotate", "offsetAnchor",
+    "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "imageRendering"];
+  const all = window.__cutlineVideos ||= new Map();
+  for (const v of document.querySelectorAll("video")) {
+    let c = all.get(v);
+    v.removeAttribute("data-cutline-drawn");
+    const cs = getComputedStyle(v), w = v.videoWidth, h = v.videoHeight;
+    if (!v.offsetWidth || !v.offsetHeight || cs.visibility !== "visible" || v.readyState < 2 || !w || !h) { if (c) c.style.display = "none"; continue; }
+    if (!c) { c = document.createElement("canvas"); c.setAttribute("data-cutline-video", ""); all.set(v, c); }
+    if (c.previousSibling !== v) v.after(c);
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    const g = c.getContext("2d");
+    g.clearRect(0, 0, w, h);
+    try { g.drawImage(v, 0, 0, w, h); } catch { c.style.display = "none"; continue; }
+    const st = c.style;
+    for (const k of same) st[k] = cs[k];
+    st.display = "block"; st.margin = "0"; st.boxSizing = "border-box"; st.animation = "none"; st.transition = "none"; st.pointerEvents = "none"; st.maxWidth = st.maxHeight = "none"; st.minWidth = st.minHeight = "0";
+    if (cs.position !== "fixed") st.position = "absolute";
+    const sub = (x) => (cs.boxSizing === "border-box" && /px$/.test(cs[x]) ? cs[x] : v["offset" + x[0].toUpperCase() + x.slice(1)] + "px");
+    const abs = cs.position === "absolute" || cs.position === "fixed";
+    st.right = st.bottom = "auto";
+    st.left = abs && /px$/.test(cs.left) ? parseFloat(cs.left) + parseFloat(cs.marginLeft) + "px" : v.offsetLeft + "px";
+    st.top = abs && /px$/.test(cs.top) ? parseFloat(cs.top) + parseFloat(cs.marginTop) + "px" : v.offsetTop + "px";
+    st.width = sub("width"); st.height = sub("height");
+    v.setAttribute("data-cutline-drawn", "");
+  }
+}`;
+// The HyperFrames runtime leaves a <video> where it is when it would move by 0.02 s or less, and one frame at 60 fps is
+// 0.0167 s: the picture would hold. So a video that didn't move is put somewhere else and the page is seeked again.
+const SEEK_VIDEOS = (t) => `{
+  const at = new Map([...document.querySelectorAll("video")].map((v) => [v, v.currentTime]));
+  ${SEEK(t)}
+  if (window.__cutlineAt !== ${t}) {
+    const stuck = [...document.querySelectorAll("video")].filter((v) => v.readyState >= 1 && at.get(v) === v.currentTime);
+    if (stuck.length) {
+      for (const v of stuck) v.currentTime = v.currentTime > 1 ? v.currentTime - 1 : v.currentTime + 1;
+      ${SEEK(t)}
+    }
+  }
+  window.__cutlineAt = ${t};
+}`;
+// "seeked" can come before the video really has its new frame. A frame says when it starts and how long it lasts:
+// wait until the one the video holds covers the video's time.
+const RIGHT_VIDEO_FRAMES = `{
+  const right = (v) => {
+    if (v.seeking) return false;
+    try {
+      const f = new VideoFrame(v), from = f.timestamp, long = f.duration;
+      f.close();
+      const now = v.currentTime * 1e6;
+      return !(long > 0) || now >= v.duration * 1e6 - long || (now > from - 1500 && now < from + long + 1500);
+    } catch { return true; }
+  };
+  const end = performance.now() + 1000;
+  for (const v of document.querySelectorAll("video")) {
+    if (!v.offsetWidth || v.readyState < 2) continue;
+    let waited = false;
+    while (!right(v) && performance.now() < end) { waited = true; await new Promise((r) => setTimeout(r, 4)); }
+    if (waited) window.__cutlineLateVideo = (window.__cutlineLateVideo || 0) + 1;
+  }
+}`;
+const HIDE_MARK = `document.querySelector("cutline-frame-mark")?.remove(); 0`;
+
+/** Whether a captured picture (premultiplied BGRA, `width` pixels wide) has this code in its top left corner. */
+function hasMark(bgra, width, height, code) {
+  if (width < MARK_PX || height < MARK_PX) return false;
+  for (let i = 0; i < MARK * MARK; i++) {
+    const x = (i % MARK) * CELL + CELL / 2, y = Math.floor(i / MARK) * CELL + CELL / 2, p = (y * width + x) * 4;
+    if (bgra[p + 3] < 128 || (bgra[p + 1] > 127 ? 1 : 0) !== ((code >> i) & 1)) return false;
+  }
+  return true;
+}
+
+const stats = { frames: 0, late: 0, lateVideo: 0 }; // late: full pictures that were still from before (taken again)
+process.on("exit", () => { if (process.env.CUTLINE_PROF) console.log("HTML FRAMES", stats.frames, "LATE PICTURES RETAKEN", stats.late, "LATE VIDEO FRAMES WAITED FOR", stats.lateVideo); });
+
+/** Takes pictures (of `rect`, or the whole page) until one passes ok(bgra, width, height), and returns that one. */
+async function captureUntil(c, rect, ok, what) {
+  const wc = c.win.webContents, end = Date.now() + MARK_WAIT;
+  for (let tries = 1; ; tries++) {
+    let timer;
+    const late = new Promise((r) => { timer = setTimeout(() => r(null), Math.max(0, end - Date.now())); });
+    // A single capture can fail (or never answer) while the page is busy: only the time limit gives up.
+    const img = await Promise.race([rect ? wc.capturePage(rect) : wc.capturePage(), late]).catch(() => undefined);
+    clearTimeout(timer);
+    if (img && !img.isEmpty()) {
+      const { width, height } = img.getSize(), bgra = img.toBitmap();
+      if (ok(bgra, width, height)) return { width, height, bgra, tries };
+    }
+    if (img === null || Date.now() >= end || c.win.isDestroyed()) throw new Error("The HTML clip didn't draw its frame in time (" + what + ")");
+    wc.invalidate();
+    await sleep(4);
+  }
+}
+
 /** Seeks one window to t and takes its picture. */
 async function capture(c, t) {
-  await c.win.webContents.executeJavaScript(`(async () => {
-    ${SEEK(Number(t) || 0)}
+  const wc = c.win.webContents, code = nextCode(), at = "at " + (Number(t) || 0).toFixed(3) + " s";
+  t = (Number(t) || 0) + 1e-6; // the runtime rounds down to whole frames: 1.9999999 of a frame must not become 1
+  // The code goes in last, in the same animation frame as the page's own final drawing.
+  const lateVideo = await wc.executeJavaScript(`(async () => {
+    ${SEEK_VIDEOS(Number(t) || 0)}
     if (typeof window.__hfWaitForSeekCompletion === "function") await window.__hfWaitForSeekCompletion({ videoFrames: true, timeoutMs: 5000 });
     if (document.fonts) await document.fonts.ready;
-    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    ${RIGHT_VIDEO_FRAMES}
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => { ${DRAW_VIDEOS} ${DRAW_ANEW} ${SHOW_MARK(code, c.scale)} r(); })));
+    const n = window.__cutlineLateVideo || 0; window.__cutlineLateVideo = 0; return n;
   })()`);
-  // Offscreen pages paint on their own schedule: wait for two paints after the seek (the first can still be
-  // the picture from before it when several windows are busy), or a timeout when nothing changed, then take
-  // the whole composited picture.
-  await new Promise((resolve) => {
-    const wc = c.win.webContents;
-    let paints = 0;
-    const timer = setTimeout(() => { TIMEOUTS++; done(); }, 500);
-    function done() { clearTimeout(timer); wc.removeListener("paint", onPaint); resolve(); }
-    function onPaint() { if (++paints >= 2) done(); else wc.invalidate(); }
-    wc.on("paint", onPaint);
-    wc.invalidate();
-  });
-  const img = await c.win.webContents.capturePage();
-  const { width, height } = img.getSize();
+  stats.lateVideo += Number(lateVideo) || 0;
+  await captureUntil(c, { x: 0, y: 0, width: MARK_PX, height: MARK_PX }, (px, w, h) => hasMark(px, w, h, code), "seek, " + at);
+  await wc.executeJavaScript(HIDE_MARK);
+  const { width, height, bgra, tries } = await captureUntil(c, null, (px, w, h) => w >= MARK_PX && h >= MARK_PX && !hasMark(px, w, h, code), "picture, " + at);
+  stats.frames++;
+  stats.late += tries - 1;
   // Premultiplied BGRA in; out: the drawn part (x, y, w, h) as straight-alpha RGBA.
-  const part = await convert(img.toBitmap(), width, height);
+  const part = await convert(bgra, width, height);
   return { width, height, ...part };
 }
 

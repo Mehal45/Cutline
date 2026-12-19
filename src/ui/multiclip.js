@@ -80,6 +80,9 @@ function MultiAudio({ targets, items }) {
       <${Slider} label="Fade in" value=${au("fadeIn").value || 0} min=${0} max=${fadeMax} step=${0.05} format=${(x) => x.toFixed(2) + "s"} onChange=${(x, l) => setFade("fadeIn", x, l)} />
       <${Slider} label="Fade out" value=${au("fadeOut").value || 0} min=${0} max=${fadeMax} step=${0.05} format=${(x) => x.toFixed(2) + "s"} onChange=${(x, l) => setFade("fadeOut", x, l)} />
     <//>
+    <${Section} title="Lower under voice">
+      <label class="check"><input type="checkbox" checked=${items.every((it) => it.audio?.duck > 0)} onChange=${(e) => setAu("duck", e.target.checked ? 12 : undefined)} /> Get quieter while someone talks</label>
+    <//>
     <${Section} title="Voice cleanup">
       ${check("denoise", "Reduce noise")}${check("enhance", "Enhance voice")}${check("normalize", "Level loudness")}
     <//>

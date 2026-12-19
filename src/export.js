@@ -9,6 +9,9 @@ import { demux, SegmentDecoder } from "./decode.js";
 import { interpolate } from "./interp.js";
 import { buildChain, needsChain, prepareContext, loudnessGain } from "./audiofx.js";
 import { decodeMedia } from "./media-audio.js";
+import { prepareDuck, duckGain } from "./duck.js";
+import { openEarlier } from "./export-update.js";
+import { Drawn } from "./export-check.js";
 import { loadCutout } from "./segment.js";
 import { hasKeys } from "./keyframes.js";
 import { hasCurve, sourceSpan, rateSamples } from "./speed.js";
@@ -47,7 +50,7 @@ function audioSources(project, level = 0) {
 /** Whether an item's volume is anything other than a constant 100%. */
 const shapedVolume = (item) => {
   const au = item.audio || {};
-  return (au.volume ?? 1) !== 1 || au.fadeIn > 0 || au.fadeOut > 0 || hasKeys(item, "volume");
+  return (au.volume ?? 1) !== 1 || au.fadeIn > 0 || au.fadeOut > 0 || au.duck > 0 || hasKeys(item, "volume");
 };
 
 /** Mixes all timeline audio into one AudioBuffer at `sampleRate` with `channels`. */
@@ -55,6 +58,7 @@ export async function mixAudio(project, sampleRate = 48000, channels = 2) {
   const dur = Math.max(0.1, projectDuration(project));
   const ctx = new OfflineAudioContext(channels, Math.ceil(dur * sampleRate), sampleRate);
   const sources = audioSources(project);
+  await prepareDuck(project);
   if (sources.some((s) => needsChain(s.item.audio))) await prepareContext(ctx);
   for (const { item, start } of sources) {
     const media = project.media[item.mediaId];
@@ -78,7 +82,7 @@ export async function mixAudio(project, sampleRate = 48000, channels = 2) {
       for (let i = 0; i < n; i++) {
         const lt = (i / (n - 1)) * item.dur;
         const edge = Math.min(1, lt / 0.01, (item.dur - lt) / 0.01);
-        curve[i] = Math.max(0, volumeAt(item, lt) * Math.max(0, edge));
+        curve[i] = Math.max(0, volumeAt(item, lt) * duckGain(project, item, start + lt) * Math.max(0, edge));
       }
       gain.gain.setValueAtTime(0, 0);
       gain.gain.setValueCurveAtTime(curve, start, Math.max(0.001, item.dur));
@@ -268,6 +272,24 @@ export async function exportMp4(project, onProgress, signal, opts = {}) {
   }
 }
 
+/** A part-frame at the end still gets its frame, but 2383.00002 (a rounded length) is 2383 frames, not 2384. */
+export const frameCount = (duration, fps) => Math.max(1, Math.ceil(duration * fps - 0.01));
+
+/** Waits until the encoder takes a frame. A graphics driver that has stopped never does: that's an error, not a wait for ever. */
+function encoderStep(venc, failed, limit = 60000) {
+  return new Promise((resolve, reject) => {
+    const end = Date.now() + limit;
+    const next = () => { clearInterval(timer); venc.removeEventListener("dequeue", next); resolve(); };
+    const timer = setInterval(() => {
+      if (!failed() && venc.state !== "closed" && Date.now() < end) return;
+      clearInterval(timer);
+      venc.removeEventListener("dequeue", next);
+      reject(failed() || new Error("The video encoder stopped (the graphics card didn't answer)"));
+    }, 1000);
+    venc.addEventListener("dequeue", next);
+  });
+}
+
 async function exportOnce(project, onProgress, signal, opts = {}) {
   const width = opts.width ?? project.width, height = opts.height ?? project.height, fps = opts.fps ?? project.fps;
   // opts.from / opts.to (seconds): export only that part, e.g. to re-make just the stretch that changed.
@@ -313,15 +335,22 @@ async function exportOnce(project, onProgress, signal, opts = {}) {
   });
 
   let encodeError = null;
+  const frames = frameCount(duration, fps);
+  // opts.base = an earlier export of this project (a path), opts.ranges = [[from, to], ...] seconds that changed.
+  const earlier = opts.base ? await openEarlier(opts.base, (opts.ranges || []).map(([a, b]) => [a - from, b - from]), { frames, fps, width, height }) : null;
   const venc = new VideoEncoder({
-    output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
+    output: (chunk, meta) => {
+      try { earlier?.check(meta?.decoderConfig); } catch (e) { encodeError ||= e; return; }
+      muxer.addVideoChunk(chunk, meta);
+    },
     error: (e) => (encodeError = e),
   });
   venc.configure(vcfg);
 
   const canvas = new OffscreenCanvas(width, height);
   const ctx = canvas.getContext("2d");
-  const frames = Math.ceil(duration * fps);
+  const drawn = new Drawn(fps, frames);
+  if (opts.made) Object.assign(opts.made, { frames, fps, from, drawn, copied: earlier ? earlier.fresh.reduce((n, x) => n + !x, 0) : 0 });
   // The audio is mixed first and encoded alongside the video (a little ahead of it), so the file can be
   // written out as it goes instead of holding every video frame until the audio is ready.
   const a0 = Math.round(from * 48000);
@@ -363,15 +392,25 @@ async function exportOnce(project, onProgress, signal, opts = {}) {
       const t = from + i / fps;
       encodeAudioUntil(i / fps + 1);
       if (queued > 96 * 2 ** 20) await writing; // the disk is behind: let it catch up
+      if (earlier && !earlier.fresh[i]) { // unchanged: the picture is copied from the earlier video
+        if (i && earlier.fresh[i - 1]) await venc.flush();
+        if (encodeError) throw encodeError;
+        const s = await earlier.sample(i);
+        muxer.addVideoChunkRaw(s.data, s.key ? "key" : "delta", Math.round((i * 1e6) / fps), Math.round(1e6 / fps),
+          i === 0 ? { decoderConfig: { ...earlier.config, ...(earlier.colorSpace ? { colorSpace: earlier.colorSpace } : {}) } } : undefined);
+        onProgress?.((i + 1) / frames * 0.99);
+        continue;
+      }
       const ahead = [];
-      for (let j = 1; j <= EXPORT_COPIES && i + j < frames; j++) ahead.push(from + (i + j) / fps);
+      for (let j = 1; j <= EXPORT_COPIES && i + j < frames; j++) if (!earlier || earlier.fresh[i + j]) ahead.push(from + (i + j) / fps);
       await prepareFrame(project, t, decoders, smooth, ahead, htmlScale, EXPORT_COPIES);
       drawFrame(ctx, project, t);
       if (encodeError || venc.state === "closed") throw encodeError || new Error("The video encoder stopped");
       const frame = new VideoFrame(canvas, { timestamp: Math.round((i * 1e6) / fps), duration: Math.round(1e6 / fps) });
-      venc.encode(frame, { keyFrame: i % (fps * 2) === 0 });
+      venc.encode(frame, { keyFrame: i % (fps * 2) === 0 || (!!earlier && i > 0 && !earlier.fresh[i - 1]) });
       frame.close();
-      while (venc.encodeQueueSize > 8) await new Promise((r) => venc.addEventListener("dequeue", r, { once: true }));
+      drawn.look(i, canvas);
+      while (venc.encodeQueueSize > 8) await encoderStep(venc, () => encodeError);
       onProgress?.((i + 1) / frames * 0.99);
     }
     await venc.flush();

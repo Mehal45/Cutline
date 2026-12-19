@@ -9,10 +9,11 @@ import {
 } from "../actions.js";
 import { ADJUST, FILTERS, EFFECTS, EFFECT_CATEGORIES } from "../fx.js";
 import { VOICE_EFFECTS } from "../audiofx.js";
+import { DUCK_DEFAULT } from "../duck.js";
 import { cutoutStatus, loadCutout } from "../segment.js";
 import { uid } from "../store.js";
 import { saveElement } from "../elements.js";
-import { html, Field, Section, KSlider, Slider, CurveEditor, Icon, db, secs, NumInput } from "./kit.js";
+import { html, Field, Section, KSlider, Slider, CurveEditor, Icon, db, dbDown, secs, NumInput } from "./kit.js";
 import { FONTS, loadFont, familyCss, canListSystemFonts, loadSystemFonts, rememberFont, fontName } from "./fonts.js";
 import { SpeedCurveEditor } from "./speedcurve.js";
 import { hasCurve } from "../speed.js";
@@ -368,6 +369,13 @@ export function AudioSection({ kind, item, media }) {
       <${Slider} label="Fade in" value=${au.fadeIn || 0} min=${0} max=${Math.min(10, item.dur / 2)} step=${0.05} format=${(v) => v.toFixed(2) + "s"} onChange=${(v, live) => setAu("fadeIn", v, live)} />
       <${Slider} label="Fade out" value=${au.fadeOut || 0} min=${0} max=${Math.min(10, item.dur / 2)} step=${0.05} format=${(v) => v.toFixed(2) + "s"} onChange=${(v, live) => setAu("fadeOut", v, live)} />
       <p class="muted">Above 100% plays louder in the preview and the export.</p>
+    <//>
+    <${Section} title="Lower under voice">
+      <label class="check"><input type="checkbox" checked=${au.duck > 0} onChange=${(e) => setAu("duck", e.target.checked ? DUCK_DEFAULT : undefined)} /> Get quieter while someone talks</label>
+      ${au.duck > 0 ? html`<${Slider} label="How much quieter" value=${au.duck} min=${1} max=${30} step=${1} format=${dbDown} onChange=${(v, live) => setAu("duck", v, live)} />
+        <p class="muted">For music. It follows the voice by itself, also after you move or cut clips.</p>`
+      : html`<label class="check"><input type="checkbox" checked=${au.role ? au.role === "voice" : kind !== "audio" || item.dur >= 8}
+          onChange=${(e) => setAu("role", e.target.checked ? "voice" : "other")} /> Music gets quieter for this clip</label>`}
     <//>
     <${Section} title="Voice cleanup">
       <label class="check"><input type="checkbox" checked=${!!au.denoise} onChange=${(e) => setAu("denoise", e.target.checked || undefined)} /> Reduce noise</label>

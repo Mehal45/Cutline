@@ -1,0 +1,6 @@
+<!doctype html>
+<!-- Test page: a full-size video seen through a small box, on a white page: the video must stay in the page (row 1) and the page's own background too (row 2, always 4095). -->
+<html><head><meta charset="utf-8"><style>html, body { margin: 0; overflow: hidden } #root { position: relative; width: 1920px; height: 1080px; background: #fff } .box { position: absolute; left: 0; top: 0; width: 960px; height: 80px; overflow: hidden } .box video { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px }</style></head><body>
+<div id="root" data-composition-id="main" data-start="0" data-width="1920" data-height="1080" data-fps="60" data-duration="10">
+  <div class="box"><video id="a" class="clip" src="full.mp4" muted playsinline data-start="0" data-duration="10" data-track-index="1"></video></div>
+</div></body></html>

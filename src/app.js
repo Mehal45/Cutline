@@ -9,8 +9,10 @@ import {
 import {
   clock, play, pause, togglePlay, seek, toast, importFiles, addMediaToTimeline, splitAtPlayhead, deleteSelection,
   rippleDelete, selectAll, copySettings, pasteSettings, copySelection, cutSelection, paste, duplicateSelection, applyTransition, freezeFrame,
-  localTime, splitAllAtPlayhead, toggleMute, zoomTimeline, openPreview, closePreview, zoomToFit, trimToPlayhead,
+  localTime, splitAllAtPlayhead, toggleMute, zoomTimeline, openPreview, closePreview, zoomToFit, trimToPlayhead, addMarker, jumpMarker, markProblems,
 } from "./actions.js";
+import { checkExport } from "./export-check.js";
+import { fileMedia } from "./export-update.js";
 import { SourceViewer, toggleSource, stepSource, markSource, addFromSource } from "./ui/source.js";
 import { hasKeys, setKey, setStatic } from "./keyframes.js";
 import { exportMp4, exportWav, exportFrame, supportedCodecs, VIDEO_CODECS, QUALITY, bitrateFor } from "./export.js";
@@ -663,7 +665,16 @@ function TransformOverlay({ rect }) {
 
 // ---------------- dialogs ----------------
 
-function Modal({ title, onClose, children }) {
+function Modal({ title, onClose, children, busy }) {
+  // Escape closes the window (not while typing in it, and not while it is busy: that would cancel an export).
+  useEffect(() => {
+    const key = (e) => {
+      if (e.key !== "Escape" || busy || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) && !/^(checkbox|radio|range|button)$/.test(e.target.type)) return;
+      e.preventDefault(); e.stopPropagation(); onClose();
+    };
+    window.addEventListener("keydown", key, true);
+    return () => window.removeEventListener("keydown", key, true);
+  });
   return html`<div class="modal-bg" onPointerDown=${onClose}>
     <div class="modal" onPointerDown=${(e) => e.stopPropagation()}>
       <div class="row between"><h3>${title}</h3><button onClick=${onClose}>✕</button></div>
@@ -680,6 +691,8 @@ const SHORTCUTS = [
   ["Ctrl+D", "Duplicate selection"],
   ["Ctrl+Alt+C / Ctrl+Alt+V", "Copy settings / paste them onto the selected items"],
   ["Ctrl+A", "Select all"],
+  ["Shift+M", "Add a marker on the time ruler (double-click it to rename, drag to move)"],
+  ["Alt+← / Alt+→", "Jump to the previous / next marker"],
   ["S", "Split the selection (or the main clip) at the playhead"],
   ["S / Ctrl+B", "Split the selected items at the playhead (nothing selected: the main clip)"],
   ["Ctrl+Shift+B", "Split everything under the playhead"],
@@ -811,6 +824,9 @@ function ExportDialog({ onClose }) {
   // Only part of the video (e.g. just the stretch that changed).
   const total = projectDuration(p);
   const [part, setPart] = useState(false);
+  const [into, setInto] = useState(null); // an earlier export that only gets this part replaced
+  const [left, setLeft] = useState(null); // seconds to go
+  const [check, setCheck] = useState(null);
   const [from, setFrom] = useState(0);
   const [to, setTo] = useState(() => +total.toFixed(2));
   const k = Math.min(1, 960 / Math.max(p.width, p.height));
@@ -833,27 +849,35 @@ function ExportDialog({ onClose }) {
     setError(null);
     abort.current = new AbortController();
     const started = performance.now();
+    setLeft(null); setCheck(null);
+    const step = (x) => {
+      setProgress(x);
+      const s = (performance.now() - started) / 1000;
+      if (s > 4 && x > 0.02) setLeft(Math.round((s / x) * (1 - x)));
+    };
+    const made = {};
     try {
       await loadProjectFonts(getState().project);
       if (part && length <= 0) throw new Error("The end of the part must come after its start.");
       const o = { ...size, fps, codec, quality: q, customKbps, encoder, software: encoder === "software", smooth: { method: smooth, blur },
-        ...(part ? { from: range[0], to: range[1] } : {}) };
+        made, ...(part && into ? { base: into, ranges: [range] } : part ? { from: range[0], to: range[1] } : {}) };
       const clock = (s) => fmt(s).replace(/\.\d+$/, "").replace(":", "m") + "s";
-      const name = projectName() + (part ? ` (${clock(range[0])}-${clock(range[1])})` : "") + (draft ? " (review copy)" : "");
+      const name = projectName() + (part && !into ? ` (${clock(range[0])}-${clock(range[1])})` : "") + (draft ? " (review copy)" : "");
       if (desktop?.exportBegin) {
         // Desktop: choose where to save first, then the video is written straight into that file.
         const file = await desktop.exportBegin(name + ".mp4");
         if (!file) { setPhase("idle"); return; }
         o.sink = { write: (d, p) => desktop.exportWrite(file.id, d, p), close: () => desktop.exportEnd(file.id) };
-        try { await exportMp4(rootProject(), setProgress, abort.current.signal, o); }
+        try { await exportMp4(rootProject(), step, abort.current.signal, o); }
         catch (err) { await desktop.exportEnd(file.id, true); throw err; }
         setSaved(file.path);
         // A fresh address each time: an earlier export saved over the same file must never be shown instead.
         setUrl(desktop.fileUrl(file.path) + "&v=" + Date.now());
         setPhase(`in ${((performance.now() - started) / 1000).toFixed(1)}s`);
+        checkExport(fileMedia(file.path), made).then(setCheck, (e) => console.warn("check", e));
         return;
       }
-      const blob = await exportMp4(rootProject(), setProgress, abort.current.signal, o);
+      const blob = await exportMp4(rootProject(), step, abort.current.signal, o);
       setUrl(URL.createObjectURL(blob));
       setPhase(`in ${((performance.now() - started) / 1000).toFixed(1)}s · ${(blob.size / 1e6).toFixed(1)} MB`);
     } catch (err) {
@@ -863,7 +887,7 @@ function ExportDialog({ onClose }) {
   };
   const busy = phase === "running";
   const now = () => +getState().time.toFixed(2);
-  return html`<${Modal} title="Export video" onClose=${() => { abort.current?.abort(); onClose(); }}>
+  return html`<${Modal} title="Export video" busy=${busy} onClose=${() => { abort.current?.abort(); onClose(); }}>
     <label class="check" title="A smaller, quicker copy to check the edit (about 960 px, small file)">
       <input type="checkbox" checked=${draft} disabled=${busy} onChange=${(e) => setDraft(e.target.checked)} /> Quick review copy</label>
     <label class="check" title="Export just one stretch, e.g. the part you changed">
@@ -882,6 +906,9 @@ function ExportDialog({ onClose }) {
         </div>
       <//>
     </div>`}
+    ${part && desktop?.pickVideo && html`<label class="check" title="Makes the whole video again in a fraction of the time: only this part is drawn, the rest is copied from the earlier file. Use the same size, frame rate and format as before.">
+      <input type="checkbox" checked=${!!into} disabled=${busy} onChange=${async (e) => setInto(e.target.checked ? await desktop.pickVideo() : null)} />
+      ${into ? `Put this part into ${into.split(/[\\/]/).pop()}` : "Put this part into an earlier export…"}</label>`}
     <div class="grid2">
       <${Field} label="Resolution">
         <select value=${draft ? "draft" : res} disabled=${busy || draft} onChange=${(e) => setRes(+e.target.value)}>
@@ -941,7 +968,7 @@ function ExportDialog({ onClose }) {
     <p class="muted">${size.width}×${size.height} · ${fps} fps · ${q === "custom" ? "" : "~"}${(bitrateFor(size.width, size.height, fps, q, customKbps) / 1e6).toFixed(1)} Mbps (${Math.round(bitrateFor(size.width, size.height, fps, q, customKbps) / 1000).toLocaleString()} kbps) · MP4 · ${part ? `${fmt(range[0])} → ${fmt(range[1])} (${fmt(length)})` : fmt(total)}</p>
     ${phase === "idle" && html`<button class="primary wide" onClick=${run}>Start export</button>`}
     ${busy && html`<div class="bar"><div style=${{ width: `${progress * 100}%` }} /></div>
-      <p class="status">${Math.round(progress * 100)}%</p>
+      <p class="status">${Math.round(progress * 100)}%${left != null ? ` · about ${left >= 60 ? `${Math.floor(left / 60)} min ${left % 60} s` : `${left} s`} left` : ""}</p>
       <button class="wide" onClick=${() => abort.current.abort()}>Cancel</button>`}
     ${url && html`<p class="status">Finished ${phase}</p>
       <video src=${url} controls class="result" />
@@ -949,6 +976,10 @@ function ExportDialog({ onClose }) {
         ? html`<p class="muted ell" title=${saved}>Saved to ${saved}</p>
           <button class="primary wide" onClick=${() => desktop.showInFolder(saved)}><${Icon} n="folder-open" /> Show in folder</button>`
         : html`<a class="button primary wide" href=${url} download=${projectName() + ".mp4"}>Save MP4</a>`}`}
+    ${check && (check.problems.length
+      ? html`<p class="error">Checked the finished file: look at ${check.problems.slice(0, 4).map((x) => `${fmt(x.t)} ${x.label.toLowerCase()}`).join(", ")}${check.problems.length > 4 ? ` and ${check.problems.length - 4} more` : ""}</p>
+        <button class="wide" onClick=${() => { markProblems(check.problems); onClose(); }}>Mark them on the timeline</button>`
+      : html`<p class="muted">Checked the finished file: right length, no gaps, ${check.compared} pictures match the timeline.</p>`)}
     ${error && html`<p class="error">${error}</p>`}
   <//>`;
 }
@@ -1056,6 +1087,9 @@ function useShortcuts(openShortcuts, openExport) {
         return;
       }
       if (e.altKey && key === "g") return run(createCompound);
+      if (e.altKey && key === "arrowleft") return run(() => jumpMarker(-1));
+      if (e.altKey && key === "arrowright") return run(() => jumpMarker(1));
+      if (key === "m" && e.shiftKey) return run(() => addMarker());
       if (e.altKey) return;
       if (e.code === "Space") return;
       if (key === "s") return run(splitAtPlayhead);
@@ -1176,7 +1210,14 @@ async function runHeadless() {
     }
     opts.sink = { write: (d, pos) => desktop.exportWrite(job.exportId, d, pos), close: () => desktop.exportEnd(job.exportId) };
     if (opts.encoder === "software") opts.software = true;
-    await exportMp4(p, (x) => h.progress(x), null, opts);
+    const made = {};
+    await exportMp4(p, (x) => h.progress(x), null, { ...opts, made });
+    if (opts.base) h.say(`UPDATED ${made.frames - made.copied} of ${made.frames} frames drawn again, ${made.copied} copied`);
+    if (opts.check !== false) { // the finished file is opened again and compared with what was drawn
+      const r = await checkExport(fileMedia(job.part), made);
+      for (const x of r.problems) h.say(`PROBLEM ${x.t.toFixed(2)} ${x.label}${x.note ? ": " + x.note : ""}`);
+      h.say(`CHECKED ${r.compared} pictures, ${r.problems.length} problems`);
+    }
     h.done(null);
   } catch (e) {
     await desktop.exportEnd(job.exportId, true).catch(() => {});
