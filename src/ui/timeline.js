@@ -796,9 +796,11 @@ export function Timeline() {
   const overlayTracks = [...Array(maxTrack(project.overlays) + 1).keys()].reverse();
   const audioTracks = [...Array(maxTrack(project.audio) + 1).keys()];
 
-  const fxBadges = (s) => [
-    s.filter?.type && html`<b class="badge" title="Filter">◐</b>`,
-    s.fx?.length && html`<b class="badge" title="Effects">✦</b>`,
+  // Clicking an effect or filter badge opens the clip's Effects tab.
+  const openFx = (kind, s) => ({ onPointerDown: (e) => { if (tool || e.button) return; e.stopPropagation(); setState({ selection: [{ kind, id: s.id }], clipTab: "effects" }); } });
+  const fxBadges = (s, kind) => [
+    s.filter?.type && html`<b class="badge fxb" title="Filter: click to see and edit it" ...${openFx(kind, s)}>◐</b>`,
+    s.fx?.length > 0 && html`<b class="badge fxb" title=${`${s.fx.length} effect${s.fx.length > 1 ? "s" : ""}: click to see and edit`} ...${openFx(kind, s)}>✦${s.fx.length > 1 ? " " + s.fx.length : ""}</b>`,
     (s.cutout?.mode || s.chroma?.on) && html`<b class="badge" title="Background removed">✂</b>`,
     s.mute && html`<b class="badge" title="Muted">🔇</b>`,
   ];
@@ -884,7 +886,7 @@ export function Timeline() {
 
         ${overlayTracks.map((tr) => html`<div class=${"track lane-overlay" + (trackFlags(project, `overlay:${tr}`).locked ? " locked" : "") + (trackFlags(project, `overlay:${tr}`).hidden ? " hidden" : "")} data-lane="overlay" data-track=${tr} key=${"o" + tr}>
           <${TrackHead} k=${`overlay:${tr}`} label=${`Layer ${tr + 1}`} icon="layers" project=${project} />
-          ${project.overlays.filter((x) => (x.track ?? 0) === tr).map((x) => laneItem("overlay", x, "overlay", project.media[x.mediaId]?.name, fxBadges(x)))}
+          ${project.overlays.filter((x) => (x.track ?? 0) === tr).map((x) => laneItem("overlay", x, "overlay", project.media[x.mediaId]?.name, fxBadges(x, "overlay")))}
         </div>`)}
 
         <div class=${"track main-track" + (trackFlags(project, "main").locked ? " locked" : "") + (trackFlags(project, "main").hidden ? " hidden" : "")} data-lane="main">
@@ -923,7 +925,7 @@ export function Timeline() {
                 }} title="Drag to trim or extend the start" />
                 <span class="label">${media?.kind === "compound" && html`<${Icon} n="layers" /> `}${media?.name}</span>
                 ${hasCurve(s) ? html`<b class="speed-badge" title="Speed curve">〰 curve</b>` : sp !== 1 && html`<b class="speed-badge">${+sp.toFixed(2)}×</b>`}
-                ${fxBadges(s)}
+                ${fxBadges(s, "main")}
                 ${keyMarks("main", s, s.start)}
                 <div class="handle r" onPointerDown=${(e) => {
                   // Magnet off: the next clip stays where it is (its gap grows or shrinks instead).
@@ -971,7 +973,7 @@ export function Timeline() {
           <${TrackHead} k=${`audio:${tr}`} label=${`Audio ${tr + 1}`} icon="music" project=${project} hide=${false} />
           ${project.audio.filter((x) => (x.track ?? 0) === tr).map((x) => {
             const media = project.media[x.mediaId];
-            return laneItem("audio", x, "audio", media?.name, [html`<${Wave} key="w" media=${media} item=${x} width=${x.dur * zoom} height=${LANE_H.audio - 16} />`, ...fxBadges(x)]);
+            return laneItem("audio", x, "audio", media?.name, [html`<${Wave} key="w" media=${media} item=${x} width=${x.dur * zoom} height=${LANE_H.audio - 16} />`, ...fxBadges(x, "audio")]);
           })}
         </div>`)}
 

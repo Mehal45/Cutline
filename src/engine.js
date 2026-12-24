@@ -370,7 +370,7 @@ export function fxSettingsAt(item, lt) {
   const s = {
     adjust,
     filter: item.filter?.type ? { type: item.filter.type, amount: propAt(item, "filter.amount", lt, 1) } : null,
-    fx: (item.fx || []).map((f) => ({ type: f.type, amount: propAt(item, `fx.${f.id}.amount`, lt, 1) })),
+    fx: (item.fx || []).map((f) => ({ type: f.type, amount: f.off ? 0 : propAt(item, `fx.${f.id}.amount`, lt, 1) })),
     chroma: item.chroma,
   };
   return hasFx(s) ? s : null;

@@ -187,7 +187,7 @@ export function mp4Samples(index, trackId) {
   const trak = index.mp4.getTrackById(trackId);
   const from = index.info.videoTracks.some((t) => t.id === trackId) ? editStart(trak, index.info.timescale) : 0;
   return (trak?.samples || []).map((s) => ({
-    key: s.is_sync, ts: (s.cts * 1e6) / s.timescale - from, dur: (s.duration * 1e6) / s.timescale, offset: s.offset, size: s.size,
+    key: s.is_sync, ts: (s.cts * 1e6) / s.timescale - from, dur: (s.duration * 1e6) / s.timescale, offset: s.offset, size: s.size, unit: 1e6 / s.timescale,
   }));
 }
 

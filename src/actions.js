@@ -785,6 +785,7 @@ export function applyEffect(type, { toTimeline = false } = {}) {
     const it = findItem(p, t.kind, t.id);
     it.fx = [...(it.fx || []), { id: uid(), type, amount: 0.7 }];
   }));
+  setState({ clipTab: "effects" }); // show it in the clip's list, ready to edit
   toast(`${EFFECTS[type].label} added to ${targets.length} clip${targets.length > 1 ? "s" : ""}`);
 }
 

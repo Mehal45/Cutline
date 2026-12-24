@@ -13,7 +13,7 @@ import { DUCK_DEFAULT } from "../duck.js";
 import { cutoutStatus, loadCutout } from "../segment.js";
 import { uid } from "../store.js";
 import { saveElement } from "../elements.js";
-import { html, Field, Section, KSlider, Slider, CurveEditor, Icon, db, dbDown, secs, NumInput } from "./kit.js";
+import { html, itemStart, Field, Section, KSlider, Slider, CurveEditor, Icon, db, dbDown, secs, NumInput } from "./kit.js";
 import { FONTS, loadFont, familyCss, canListSystemFonts, loadSystemFonts, rememberFont, fontName } from "./fonts.js";
 import { SpeedCurveEditor } from "./speedcurve.js";
 import { hasCurve } from "../speed.js";
@@ -287,35 +287,121 @@ export function AdjustSection({ kind, item }) {
   <//>`;
 }
 
+/** One effect on a clip or effect layer: on/off, change it for another, amount, order, remove. */
+function FxRow({ kind, item, f, i, n }) {
+  const set = (fn) => edit((p) => fn(findItem(p, kind, item.id)));
+  const move = (d) => set((it) => { const [x] = it.fx.splice(i, 1); it.fx.splice(i + d, 0, x); });
+  return html`<div class=${"fx-row" + (f.off ? " off" : "")}>
+    <div class="fx-head">
+      <button class="ibtn" title=${f.off ? "Turn this effect on" : "Turn this effect off (keeps its settings)"}
+        onClick=${() => set((it) => { const x = it.fx.find((y) => y.id === f.id); if (x.off) delete x.off; else x.off = true; })}><${Icon} n=${f.off ? "eye-off" : "eye"} /></button>
+      <select value=${f.type} title="Change it for another effect" onChange=${(e) => set((it) => (it.fx.find((y) => y.id === f.id).type = e.target.value))}>
+        ${!EFFECTS[f.type] && html`<option value=${f.type}>${f.type}</option>`}<${EffectOptions} />
+      </select>
+      ${n > 1 && html`<button class="mini" disabled=${i === 0} title="Earlier in the chain" onClick=${() => move(-1)}>↑</button>
+        <button class="mini" disabled=${i === n - 1} title="Later in the chain" onClick=${() => move(1)}>↓</button>`}
+      <button class="ibtn fx-del" title="Remove this effect" onClick=${() => set((it) => {
+        it.fx = it.fx.filter((x) => x.id !== f.id);
+        if (it.keyframes) delete it.keyframes[`fx.${f.id}.amount`];
+      })}><${Icon} n="trash-2" /></button>
+    </div>
+    <${KSlider} kind=${kind} id=${item.id} path=${`fx.${f.id}.amount`} label="Amount" min=${0} max=${1} fallback=${f.amount ?? 1} format=${pct} />
+  </div>`;
+}
+
+/** Every effect as menu options, grouped by category. */
+export const EffectOptions = () => EFFECT_CATEGORIES.map((cat, ci) => html`<optgroup key=${cat} label=${cat}>
+  ${Object.entries(EFFECTS).filter(([, d]) => d.cat === ci).map(([k, d]) => html`<option key=${k} value=${k}>${d.label}</option>`)}
+</optgroup>`);
+
+function AddEffect({ kind, item }) {
+  return html`<${Field} label="Add effect">
+    <select value="" onChange=${(e) => { const type = e.target.value; if (type) edit((p) => { const it = findItem(p, kind, item.id); it.fx = [...(it.fx || []), { id: uid(), type, amount: 0.7 }]; }); }}>
+      <option value="">Choose…</option><${EffectOptions} />
+    </select>
+  <//>`;
+}
+
 export function EffectsSection({ kind, item }) {
   const fx = item.fx || [];
-  const set = (fn) => edit((p) => fn(findItem(p, kind, item.id)));
-  const move = (i, d) => set((it) => { const [x] = it.fx.splice(i, 1); it.fx.splice(i + d, 0, x); });
   return html`<${Section} title=${`Effects${fx.length ? ` (${fx.length})` : ""}`}>
     ${!fx.length && html`<p class="muted">No effects yet. Pick one below, or browse them with previews in the Effects tab on the left.</p>`}
-    ${fx.map((f, i) => html`<div class="fx-row" key=${f.id}>
-      <div class="row between">
-        <b>${EFFECTS[f.type]?.label || f.type}</b>
-        <span class="kbtns">
-          <button class="mini" disabled=${i === 0} title="Earlier in the chain" onClick=${() => move(i, -1)}>↑</button>
-          <button class="mini" disabled=${i === fx.length - 1} title="Later in the chain" onClick=${() => move(i, 1)}>↓</button>
-          <button class="mini" title="Remove effect" onClick=${() => set((it) => {
-            it.fx = it.fx.filter((x) => x.id !== f.id);
-            if (it.keyframes) delete it.keyframes[`fx.${f.id}.amount`];
-          })}>✕</button>
-        </span>
-      </div>
-      <${KSlider} kind=${kind} id=${item.id} path=${`fx.${f.id}.amount`} label="Amount" min=${0} max=${1} fallback=${f.amount ?? 1} format=${pct} />
-    </div>`)}
-    <${Field} label="Add effect">
-      <select value="" onChange=${(e) => { const type = e.target.value; if (type) set((it) => (it.fx = [...(it.fx || []), { id: uid(), type, amount: 0.7 }])); }}>
-        <option value="">Choose…</option>
-        ${EFFECT_CATEGORIES.map((cat, ci) => html`<optgroup label=${cat}>
-          ${Object.entries(EFFECTS).filter(([, d]) => d.cat === ci).map(([k, d]) => html`<option value=${k}>${d.label}</option>`)}
-        </optgroup>`)}
-      </select>
-    <//>
+    ${fx.map((f, i) => html`<${FxRow} key=${f.id} kind=${kind} item=${item} f=${f} i=${i} n=${fx.length} />`)}
+    <${AddEffect} kind=${kind} item=${item} />
   <//>`;
+}
+
+const usedAdjust = (item) => Object.keys(ADJUST).filter((k) => item.adjust?.[k] || item.keyframes?.["adjust." + k]);
+const dropKeys = (it, test) => { if (it.keyframes) for (const k of Object.keys(it.keyframes)) if (test(k)) delete it.keyframes[k]; };
+
+/** Other looks on a clip, set in their own tabs: [name, [tab, sub-tab] to edit them, how to remove them]. */
+function otherLooks(item, hasKey = (p) => !!item.keyframes && Object.keys(item.keyframes).some((k) => k.startsWith(p))) {
+  const out = [];
+  if (item.cutout?.mode) out.push(["Background removed", ["video", "removebg"], (it) => delete it.cutout]);
+  if (item.chroma?.on) out.push(["Green screen removed", ["video", "removebg"], (it) => (it.chroma = { ...it.chroma, on: false })]);
+  if (item.mask) out.push(["Mask", ["video", "mask"], (it) => { delete it.mask; dropKeys(it, (k) => k.startsWith("mask.")); }]);
+  if (item.shadow) out.push(["Drop shadow", ["video", "basic"], (it) => delete it.shadow]);
+  if (item.border) out.push(["Border", ["video", "basic"], (it) => delete it.border]);
+  if (item.tiltX || item.tiltY || hasKey("tilt")) out.push(["3D tilt", ["video", "basic"], (it) => { delete it.tiltX; delete it.tiltY; dropKeys(it, (k) => k.startsWith("tilt")); }]);
+  for (const [k, l] of [["in", "In animation"], ["out", "Out animation"]]) {
+    const type = item.anim?.[k]?.type;
+    if (type && type !== "none") out.push([`${l}: ${ANIMATIONS[type]?.label || type}`, ["animation"], (it) => (it.anim[k].type = "none")]);
+  }
+  return out;
+}
+
+/** How many things the Effects tab lists for a clip (shown in the tab's name). */
+const lookCount = (item) => (item.fx?.length || 0) + (item.filter?.type ? 1 : 0) + (usedAdjust(item).length ? 1 : 0) + otherLooks(item).length + (item.transition ? 1 : 0);
+
+/** Clip panel › Effects: everything that changes how this clip looks, in one list, to edit, switch off or remove. */
+function ClipEffectsTab({ kind, item, project }) {
+  const set = (fn) => edit((p) => fn(findItem(p, kind, item.id)));
+  const fx = item.fx || [], others = otherLooks(item);
+  // A slider stays listed while it's dragged through zero.
+  const seen = useRef(new Set());
+  const now = usedAdjust(item);
+  if (now.length) now.forEach((k) => seen.current.add(k)); else if (!item.adjust) seen.current.clear();
+  const adjust = Object.keys(ADJUST).filter((k) => seen.current.has(k));
+  const goTo = ([clipTab, clipSub]) => setState({ clipTab, ...(clipSub ? { clipSub } : {}) });
+  const start = itemStart(project, kind, item), end = start + item.dur;
+  const layers = project.effects.filter((e) => e.start < end - 1e-3 && e.start + e.dur > start + 1e-3);
+  const own = fx.length + (item.filter?.type ? 1 : 0) + (adjust.length ? 1 : 0);
+  const plain = (key, name, onEdit, onRemove, editLabel = "Edit") => html`<div class="fx-row" key=${key}><div class="fx-head">
+    <b class="ell">${name}</b>
+    <button class="mini" onClick=${onEdit}>${editLabel}</button>
+    <button class="ibtn fx-del" title="Remove" onClick=${onRemove}><${Icon} n="trash-2" /></button>
+  </div></div>`;
+  return html`<div class="clipfx">
+    <${Section} title=${`On this clip (${lookCount(item)})`} right=${own > 1 && html`<button class="mini" title="Remove every effect, the filter and the colour changes from this clip"
+        onClick=${() => { set((it) => { it.fx = []; it.filter = null; delete it.adjust; dropKeys(it, (k) => /^(fx|adjust|filter)\./.test(k)); }); toast("Effects, filter and colour changes removed"); }}>Remove all</button>`}>
+      ${!own && !others.length && !item.transition && html`<p class="muted">Nothing on this clip yet. Add an effect below, or click one in the Effects tab on the left while this clip is selected.</p>`}
+      ${fx.map((f, i) => html`<${FxRow} key=${f.id} kind=${kind} item=${item} f=${f} i=${i} n=${fx.length} />`)}
+      ${item.filter?.type && html`<div class="fx-row">
+        <div class="fx-head"><span class="fx-tag">Filter</span>
+          <select value=${item.filter.type} onChange=${(e) => set((it) => (it.filter = { ...it.filter, type: e.target.value }))}>
+            ${Object.entries(FILTERS).map(([k, x]) => html`<option key=${k} value=${k}>${x.label}</option>`)}
+          </select>
+          <button class="ibtn fx-del" title="Remove the filter" onClick=${() => set((it) => { it.filter = null; dropKeys(it, (k) => k.startsWith("filter.")); })}><${Icon} n="trash-2" /></button></div>
+        <${KSlider} kind=${kind} id=${item.id} path="filter.amount" label="Strength" min=${0} max=${1} fallback=${1} format=${pct} />
+      </div>`}
+      ${adjust.length > 0 && html`<div class="fx-row">
+        <div class="fx-head"><b class="ell">Colour changes</b>
+          <button class="mini" title="All colour sliders" onClick=${() => goTo(["adjust"])}>All sliders</button>
+          <button class="ibtn fx-del" title="Remove the colour changes" onClick=${() => { seen.current.clear(); set((it) => { delete it.adjust; dropKeys(it, (k) => k.startsWith("adjust.")); }); }}><${Icon} n="trash-2" /></button></div>
+        ${adjust.map((k) => html`<${KSlider} key=${k} kind=${kind} id=${item.id} path=${"adjust." + k} label=${ADJUST[k].label}
+          min=${ADJUST[k].min} max=${ADJUST[k].max} step=${ADJUST[k].step || 0.01} fallback=${0} format=${k === "hue" ? deg : signed} />`)}
+      </div>`}
+      ${others.map(([name, where, remove]) => plain(name, name, () => goTo(where), () => set(remove)))}
+      ${item.transition && plain("tr", `Transition: ${TRANSITIONS[item.transition.type] || item.transition.type}`,
+        () => setState({ selection: [{ kind: "transition", id: item.id }] }), () => set((it) => (it.transition = null)))}
+      <${AddEffect} kind=${kind} item=${item} />
+    <//>
+    ${layers.length > 0 && html`<${Section} title=${`Effect layers over this clip (${layers.length})`}>
+      <p class="muted">These sit on their own track and change everything under them.</p>
+      ${layers.map((e) => plain(e.id, e.name || "Effect", () => setState({ selection: [{ kind: "effect", id: e.id }] }),
+        () => edit((p) => (p.effects = p.effects.filter((x) => x.id !== e.id)))))}
+    <//>`}
+  </div>`;
 }
 
 function CutoutSection({ kind, item }) {
@@ -439,15 +525,17 @@ function AnimateSection({ kind, item, textOnly, onAnim, note }) {
 }
 
 function VisualInspector({ kind, item, project }) {
-  const [tab, setTab] = useState("video");
-  const [sub, setSub] = useState("basic");
+  // Kept when another clip is selected, and opened from the ✦ badge on the timeline.
+  const tab = useStore((s) => s.clipTab) || "video", setTab = (clipTab) => setState({ clipTab });
+  const sub = useStore((s) => s.clipSub) || "basic", setSub = (clipSub) => setState({ clipSub });
+  const looks = lookCount(item);
   const media = project.media[item.mediaId];
   const hasSound = media?.kind === "video";
-  const tabs = [["video", "Video"], ...(hasSound ? [["audio", "Audio"]] : []), ["speed", "Speed"], ["animation", "Animation"], ["adjust", "Adjust"]];
+  const tabs = [["video", "Video"], ["effects", looks ? `Effects (${looks})` : "Effects"], ...(hasSound ? [["audio", "Audio"]] : []), ["speed", "Speed"], ["animation", "Animation"], ["adjust", "Adjust"]];
   const t = tabs.some(([k]) => k === tab) ? tab : "video";
   return html`<${Shell} tabs=${tabs} tab=${t} setTab=${setTab} note=${media?.name}>
     ${t === "video" && html`
-      <${Seg} items=${[["basic", "Basic"], ["removebg", "Remove BG"], ["mask", "Mask"], ["effects", "Effects"]]} value=${sub} onChange=${setSub} />
+      <${Seg} items=${[["basic", "Basic"], ["removebg", "Remove BG"], ["mask", "Mask"]]} value=${sub} onChange=${setSub} />
       ${sub === "basic" && html`
         <${TransformSection} kind=${kind} id=${item.id} />
         <${BlendSection} kind=${kind} item=${item} />
@@ -466,8 +554,7 @@ function VisualInspector({ kind, item, project }) {
           <button class="danger" onClick=${deleteSelection}><${Icon} n="trash-2" /> Delete</button>
         </div>`}
       ${sub === "removebg" && html`<${CutoutSection} kind=${kind} item=${item} />`}
-      ${sub === "mask" && html`<${MaskSection} kind=${kind} item=${item} />`}
-      ${sub === "effects" && html`<${EffectsSection} kind=${kind} item=${item} />`}`}
+      ${sub === "mask" && html`<${MaskSection} kind=${kind} item=${item} />`}`}
     ${t === "audio" && html`<${AudioSection} kind=${kind} item=${item} media=${media} />`}
     ${t === "speed" && html`<${SpeedFields} speed=${clipSpeed(item)} ids=${[item.id]} kind=${kind} id=${item.id} />`}
     ${t === "animation" && html`<${AnimateSection} kind=${kind} item=${item} />`}
@@ -478,6 +565,7 @@ function VisualInspector({ kind, item, project }) {
         <${SavePresetButton} label="Save as adjustment preset" onSave=${(name) => saveClipLookPreset(findItem(getState().project, kind, item.id), name)} />
       <//>
       <${FilterSection} kind=${kind} item=${item} /><${AdjustSection} kind=${kind} item=${item} />`}
+    ${t === "effects" && html`<${ClipEffectsTab} kind=${kind} item=${item} project=${project} />`}
   <//>`;
 }
 

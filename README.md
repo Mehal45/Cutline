@@ -94,7 +94,7 @@ npm run dist:mac     # build the Mac .dmg (run this on a Mac)
 - **Top bar:** Menu (open, save, import, export, shortcuts), the save status, the project name and **Export**.
 - **Left:** media library with icon tabs: Media, Audio, Text, Effects, Transitions, Captions, Filters and Adjustment, each with a sub-menu.
 - **Centre:** the player with timecode, play controls, preview quality, canvas ratio, guides and fullscreen.
-- **Right:** properties tabs (Video · Audio · Speed · Animation · Adjust). Video has Basic, Remove BG and Effects.
+- **Right:** properties tabs (Video · Effects · Audio · Speed · Animation · Adjust). Video has Basic, Remove BG and Mask.
 - **Bottom:** the timeline, with a tool bar and per-track lock / hide / mute buttons.
 
 
@@ -106,7 +106,7 @@ npm run dist:mac     # build the Mac .dmg (run this on a Mac)
 - **Inspector tabs** (right panel), for a selected clip or layer:
   - **Basic:** position, size, opacity, speed, timing, blend mode, crop, flips, freeze frame and merge.
   - **Colour:** filters and adjustments.
-  - **Effects:** stacked effects with an amount for each.
+  - **Effects:** everything that changes how the clip looks, in one list: effects (switch off, swap, reorder, set the amount), filter, colour changes, mask, shadow, animations and transition. Click the ✦ on a timeline clip to open it.
   - **Cutout:** remove the background or a colour.
   - **Audio:** volume, fades, cleanup and voice effects.
   - **Animate:** in/out animations and keyframe curves.

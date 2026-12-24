@@ -136,6 +136,20 @@ function MultiAdjust({ targets, items }) {
       ${Object.keys(ADJUST).some((k) => shared(items, (it) => it.adjust?.[k] || 0).mixed) && html`<p class="muted">* differs between the clips; moving it sets all to the same value.</p>`}
     <//>
     <${Section} title="Effects">
+      ${[...new Set(items.flatMap((it) => (it.fx || []).map((x) => x.type)))].map((type) => {
+        const on = items.filter((it) => it.fx?.some((x) => x.type === type));
+        const first = on[0].fx.find((x) => x.type === type);
+        return html`<div class="fx-row" key=${type}>
+          <div class="fx-head"><b class="ell">${EFFECTS[type]?.label || type}</b><span class="muted">on ${on.length} of ${items.length}</span>
+            <button class="ibtn fx-del" title="Remove it from all of them" onClick=${() => editAll(targets, (it) => {
+              for (const x of it.fx || []) if (x.type === type && it.keyframes) delete it.keyframes[`fx.${x.id}.amount`];
+              if (it.fx) it.fx = it.fx.filter((x) => x.type !== type);
+            })}><${Icon} n="trash-2" /></button></div>
+          <${Slider} label="Amount" value=${first.amount ?? 1} min=${0} max=${1} format=${pct} onChange=${(v, live) => editAll(targets, (it) => {
+            for (const x of it.fx || []) if (x.type === type) { x.amount = v; if (it.keyframes) delete it.keyframes[`fx.${x.id}.amount`]; }
+          }, live)} />
+        </div>`;
+      })}
       <${Field} label="Add an effect to all">
         <select value="" onChange=${(e) => { const type = e.target.value; if (type) editAll(targets, (it) => (it.fx = [...(it.fx || []), { id: uid(), type, amount: 0.7 }])); }}>
           <option value="">Choose…</option>

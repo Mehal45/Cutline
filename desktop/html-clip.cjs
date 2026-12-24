@@ -11,6 +11,29 @@ const crypto = require("node:crypto");
 const { Worker } = require("node:worker_threads");
 
 const RUNTIME = path.join(__dirname, "vendor", "hyperframe.runtime.iife.js");
+// Videos inside a page are read by page-videos.js, which uses the editor's own reader (src/decode.js). Both are served
+// to the page under /__cutline/; "mp4box" is the same file the editor itself loads (see the import map in index.html).
+const HOME = path.join(__dirname, "..");
+const OURS = { "/__cutline/page-videos.js": "desktop/page-videos.js", "/__cutline/src/decode.js": "src/decode.js", "/__cutline/src/bigfile.js": "src/bigfile.js" };
+let mp4box = null;
+async function ourModule(rel) {
+  mp4box ??= /"mp4box":\s*"([^"]+)"/.exec(await fs.promises.readFile(path.join(HOME, "index.html"), "utf8"))?.[1] || "mp4box";
+  return (await fs.promises.readFile(path.join(HOME, OURS[rel]), "utf8")).replace(/from "mp4box"/g, `from "${mp4box}"`);
+}
+// Before the page's own scripts: note which videos the page draws itself (into a canvas, WebGL...). Those have to be
+// really seeked, so they are never taken over.
+const WATCH_VIDEOS = `<script>(() => {
+  const used = window.__cutlineUsedByPage = new WeakSet(), raw = window.__cutlineRaw = { drawImage: CanvasRenderingContext2D.prototype.drawImage, VideoFrame: window.VideoFrame };
+  const see = (args) => { for (const a of args) { const v = a instanceof HTMLVideoElement ? a : a && a.source instanceof HTMLVideoElement ? a.source : null; if (v && !used.has(v)) { used.add(v); window.__cutlineFast?.release(v); } } };
+  const watch = (type, names) => { const p = window[type]?.prototype; if (p) for (const n of names) { const f = p[n]; if (typeof f === "function") p[n] = function (...a) { see(a); return f.apply(this, a); }; } };
+  for (const t of ["CanvasRenderingContext2D", "OffscreenCanvasRenderingContext2D"]) watch(t, ["drawImage", "createPattern"]);
+  for (const t of ["WebGLRenderingContext", "WebGL2RenderingContext"]) watch(t, ["texImage2D", "texSubImage2D", "texImage3D", "texSubImage3D"]);
+  watch("GPUDevice", ["importExternalTexture"]); watch("GPUQueue", ["copyExternalImageToTexture"]);
+  watch("HTMLVideoElement", ["captureStream"]);
+  const bitmap = window.createImageBitmap;
+  window.createImageBitmap = function (...a) { see(a); return bitmap.apply(this, a); };
+  if (raw.VideoFrame) window.VideoFrame = new Proxy(raw.VideoFrame, { construct(t, a, n) { see(a); return Reflect.construct(t, a, n === window.VideoFrame ? t : n); } });
+})()</script>`;
 const TYPES = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json",
   ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif", ".svg": "image/svg+xml",
@@ -90,7 +113,7 @@ function prepareHtml(html, layer = {}) {
   }
   const safeList = (l) => (l || []).filter((x) => typeof x === "string" && !/[{}<]/.test(x));
   const hide = safeList(layer.hide), clear = safeList(layer.clear);
-  const head = `<script src="/__cutline_hf_runtime.js"></script><style>${layer.opaque ? "" : "html,body,#root,[data-composition-id]{background:transparent!important}"}video[data-cutline-drawn]{opacity:0!important}`
+  const head = `${WATCH_VIDEOS}<script src="/__cutline_hf_runtime.js"></script><style>${layer.opaque ? "" : "html,body,#root,[data-composition-id]{background:transparent!important}"}video[data-cutline-drawn]{opacity:0!important}`
     + (hide.length ? `${hide.join(",")}{opacity:0!important}` : "")
     + (clear.length ? `${clear.join(",")}{background:none!important;border-color:transparent!important;box-shadow:none!important;outline-color:transparent!important;backdrop-filter:none!important}${clear.map((x) => x + "::before").join(",")}{opacity:0!important}` : "")
     + `</style>`;
@@ -105,6 +128,10 @@ function serveFolder(root, entry, layer) {
       if (rel === "/__cutline_hf_runtime.js") {
         res.writeHead(200, { "Content-Type": "text/javascript" });
         return fs.createReadStream(RUNTIME).pipe(res);
+      }
+      if (OURS[rel]) {
+        res.writeHead(200, { "Content-Type": "text/javascript", "Cache-Control": "no-store" });
+        return res.end(await ourModule(rel));
       }
       if (rel === "/") rel = "/" + entry;
       const file = path.resolve(root, "." + rel);
@@ -275,18 +302,20 @@ const DRAW_VIDEOS = `{
     "borderTop", "borderRight", "borderBottom", "borderLeft", "borderTopLeftRadius", "borderTopRightRadius", "borderBottomLeftRadius", "borderBottomRightRadius", "boxShadow", "filter", "clipPath",
     "maskImage", "maskSize", "maskPosition", "maskRepeat", "maskComposite", "maskMode", "maskOrigin", "maskClip", "mixBlendMode", "backgroundColor", "offsetPath", "offsetDistance", "offsetRotate", "offsetAnchor",
     "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "imageRendering"];
-  const all = window.__cutlineVideos ||= new Map();
+  const all = window.__cutlineVideos ||= new Map(), fast = window.__cutlineFast;
   for (const v of document.querySelectorAll("video")) {
     let c = all.get(v);
     v.removeAttribute("data-cutline-drawn");
     const cs = getComputedStyle(v), w = v.videoWidth, h = v.videoHeight;
     if (!v.offsetWidth || !v.offsetHeight || cs.visibility !== "visible" || v.readyState < 2 || !w || !h) { if (c) c.style.display = "none"; continue; }
     if (!c) { c = document.createElement("canvas"); c.setAttribute("data-cutline-video", ""); all.set(v, c); }
+    const from = fast ? fast.source(v) : v;
+    if (!from) { window.__cutlineRedo = true; continue; }
     if (c.previousSibling !== v) v.after(c);
     if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
     const g = c.getContext("2d");
     g.clearRect(0, 0, w, h);
-    try { g.drawImage(v, 0, 0, w, h); } catch { c.style.display = "none"; continue; }
+    try { window.__cutlineRaw.drawImage.call(g, from, 0, 0, w, h); } catch { c.style.display = "none"; continue; }
     const st = c.style;
     for (const k of same) st[k] = cs[k];
     st.display = "block"; st.margin = "0"; st.boxSizing = "border-box"; st.animation = "none"; st.transition = "none"; st.pointerEvents = "none"; st.maxWidth = st.maxHeight = "none"; st.minWidth = st.minHeight = "0";
@@ -320,7 +349,7 @@ const RIGHT_VIDEO_FRAMES = `{
   const right = (v) => {
     if (v.seeking) return false;
     try {
-      const f = new VideoFrame(v), from = f.timestamp, long = f.duration;
+      const f = new window.__cutlineRaw.VideoFrame(v), from = f.timestamp, long = f.duration;
       f.close();
       const now = v.currentTime * 1e6;
       return !(long > 0) || now >= v.duration * 1e6 - long || (now > from - 1500 && now < from + long + 1500);
@@ -328,7 +357,7 @@ const RIGHT_VIDEO_FRAMES = `{
   };
   const end = performance.now() + 1000;
   for (const v of document.querySelectorAll("video")) {
-    if (!v.offsetWidth || v.readyState < 2) continue;
+    if (!v.offsetWidth || v.readyState < 2 || window.__cutlineFast?.ours(v)) continue;
     let waited = false;
     while (!right(v) && performance.now() < end) { waited = true; await new Promise((r) => setTimeout(r, 4)); }
     if (waited) window.__cutlineLateVideo = (window.__cutlineLateVideo || 0) + 1;
@@ -374,11 +403,19 @@ async function capture(c, t) {
   t = (Number(t) || 0) + 1e-6; // the runtime rounds down to whole frames: 1.9999999 of a frame must not become 1
   // The code goes in last, in the same animation frame as the page's own final drawing.
   const lateVideo = await wc.executeJavaScript(`(async () => {
+    for (let again = 0; again < 4; again++) {
+    window.__cutlineRedo = false;
+    if (again) window.__cutlineAt = undefined;
     ${SEEK_VIDEOS(Number(t) || 0)}
     if (typeof window.__hfWaitForSeekCompletion === "function") await window.__hfWaitForSeekCompletion({ videoFrames: true, timeoutMs: 5000 });
     if (document.fonts) await document.fonts.ready;
     ${RIGHT_VIDEO_FRAMES}
+    if (document.querySelector("video")) await (window.__cutlineFastReady ||= import("/__cutline/page-videos.js").catch((e) => { console.info("Cutline: videos in this page are seeked (" + e + ")"); }));
+    await window.__cutlineFast?.prepare();
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => { ${DRAW_VIDEOS} ${DRAW_ANEW} ${SHOW_MARK(code, c.scale)} r(); })));
+    if (!window.__cutlineRedo) break;
+    if (again === 3) throw new Error("the videos in the page didn't come");
+    }
     const n = window.__cutlineLateVideo || 0; window.__cutlineLateVideo = 0; return n;
   })()`);
   stats.lateVideo += Number(lateVideo) || 0;
