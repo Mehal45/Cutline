@@ -18,6 +18,8 @@ android {
         targetSdk 36
         versionCode major * 10000 + minor * 100 + patch
         versionName web.version
+        // CUTLINE_FEED: another address to look for updates, for testing.
+        buildConfigField "String", "UPDATE_FEED", "\"${System.getenv('CUTLINE_FEED') ?: 'https://api.github.com/repos/Mehal45/Cutline/releases/latest'}\""
     }
     signingConfigs {
         if (keyFile) release {

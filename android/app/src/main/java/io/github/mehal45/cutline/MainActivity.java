@@ -47,6 +47,7 @@ public final class MainActivity extends Activity {
     private WebView web;
     private Store store;
     private LocalServer server;
+    private Updater updater;
     private final String token = UUID.randomUUID().toString();
     private ValueCallback<Uri[]> chooser;
     private String projectCall;
@@ -74,6 +75,7 @@ public final class MainActivity extends Activity {
             finish();
             return;
         }
+        updater = new Updater(this, (why) -> script("window.__cutlineUpdateFailed && window.__cutlineUpdateFailed(" + JSONObject.quote(why) + ")"));
         root = new FrameLayout(this);
         root.setBackgroundColor(getColor(R.color.bg));
         root.setOnApplyWindowInsetsListener((v, in) -> {
@@ -122,6 +124,12 @@ public final class MainActivity extends Activity {
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onJsConfirm(WebView v, String url, String message, android.webkit.JsResult r) {
+                new android.app.AlertDialog.Builder(MainActivity.this).setMessage(message)
+                    .setPositiveButton("Yes", (d, w) -> r.confirm()).setNegativeButton("Cancel", (d, w) -> r.cancel())
+                    .setOnCancelListener(d -> r.cancel()).show();
+                return true;
+            }
             @Override public Bitmap getDefaultVideoPoster() { return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888); } // no grey play picture
             @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
                 if (chooser != null) chooser.onReceiveValue(null);
@@ -212,6 +220,8 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void script(String js) { runOnUiThread(() -> { if (web != null && !isDestroyed()) web.evaluateJavascript(js, null); }); }
+
     private void back() {
         if (fullscreen != null) { leaveFullscreen.onCustomViewHidden(); return; }
         web.evaluateJavascript("!!(window.__cutlineBack && window.__cutlineBack())", (r) -> { if (!"true".equals(r)) moveTaskToBack(true); });
@@ -228,6 +238,7 @@ public final class MainActivity extends Activity {
         for (String id : outputs.keySet()) close(id, true);
         if (web != null) { root.removeView(web); web.destroy(); }
         if (server != null) server.close();
+        if (updater != null) updater.close();
     }
 
     private String close(String id, boolean abort) {
@@ -300,6 +311,28 @@ public final class MainActivity extends Activity {
                 if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             });
+        }
+
+        /** what: check, download or install. Answers with { ok } or { error }. */
+        @JavascriptInterface public void update(String call, String what) {
+            new Thread(() -> {
+                JSONObject a = new JSONObject();
+                try {
+                    if (what.equals("check")) a.put("ok", updater.check());
+                    else {
+                        if (what.equals("download")) updater.download((p) -> script("window.__cutlineUpdate && window.__cutlineUpdate(" + p + ")"));
+                        else updater.install();
+                        a.put("ok", true);
+                    }
+                } catch (Exception e) {
+                    String why = e instanceof java.net.UnknownHostException || e instanceof java.net.ConnectException ? "No internet connection." : String.valueOf(e.getMessage());
+                    try { a.put("error", why); } catch (org.json.JSONException never) { /* a text always fits */ }
+                }
+                script("__cutlineAnswer(" + JSONObject.quote(call) + "," + a + ")");
+            }).start();
+        }
+        @JavascriptInterface public void openReleases() {
+            runOnUiThread(() -> open(new Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/Mehal45/Cutline/releases/latest"))));
         }
 
         /** Android's Share menu for a finished video. */

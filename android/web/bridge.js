@@ -21,6 +21,12 @@
   let queue = Promise.resolve(); // changes to the recent list happen one after another
   const recents = (change) => (queue = queue.catch(() => {}).then(async () => { await post("put", { p: "/data/recent.json" }, JSON.stringify(change(await json("/data/recent.json", [])))); }));
 
+  const update = async (what) => {
+    const id = Math.random().toString(36).slice(2);
+    const a = await new Promise((r) => { calls.set(id, r); N.update(id, what); });
+    if (a.error) throw new Error(a.error);
+    return a.ok;
+  };
   let leave = null;
   window.__cutlineLeave = () => leave?.();
 
@@ -81,6 +87,14 @@
       await post("delete", { p: path });
     },
     showInFolder: (path) => N.share(path),
+    updates: {
+      check: () => update("check"),
+      download: () => update("download"),
+      install: async () => { await leave?.(); return update("install"); }, // saves the project first
+      openPage: () => N.openReleases(),
+      onProgress: (cb) => { window.__cutlineUpdate = cb; },
+      onFailed: (cb) => { window.__cutlineUpdateFailed = cb; },
+    },
     async exportBegin(name) {
       const id = checked(N.begin(name, mimeOf(name)));
       N.keepScreenOn(true);

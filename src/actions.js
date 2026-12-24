@@ -6,6 +6,7 @@ import {
 } from "./store.js";
 import { allVideoElements, clipSpeed, elementFor } from "./engine.js";
 import { setting, lastDur } from "./settings.js";
+import { PHONE } from "./phone.js";
 import { resumeLive } from "./audiofx.js";
 import { splitKeyframes, shiftKeyframes, setKey, removeKey, removeKeysAt, keyAt, propAt, hasKeys, setStatic } from "./keyframes.js";
 import { EFFECTS, FILTERS } from "./fx.js";
@@ -250,12 +251,14 @@ export function addText(preset = {}) {
   edit((p) => p.texts.push({
     id, start: time, dur: 3, text: "Your text", x: 0.5, y: 0.5, scale: 1, rotation: 0, oneLine: true,
     dur: setting("textDur"),
-    style: { ...defaultTextStyle(), ...preset.style },
-    anim: { in: { type: "fade", dur: lastDur("textAnim.in", 0.4) }, out: { type: "fade", dur: lastDur("textAnim.out", 0.4) }, ...preset.anim },
+    style: { ...defaultTextStyle(), ...(PHONE ? { size: 110 } : {}), ...preset.style },
+    anim: PHONE && !preset.anim ? {} : { in: { type: "fade", dur: lastDur("textAnim.in", 0.4) }, out: { type: "fade", dur: lastDur("textAnim.out", 0.4) }, ...preset.anim },
     ...(preset.text ? { text: preset.text } : {}),
     ...(preset.three ? { three: preset.three } : {}),
   }));
   setState({ selection: [{ kind: "text", id }] });
+  // A preset that animates in is still invisible on its first frame: show it a moment later.
+  if (PHONE && preset.anim?.in) seek(time + Math.min(1, (preset.anim.in.dur || 0.4) + 0.05));
 }
 
 // ---------------- selection helpers ----------------
@@ -565,7 +568,7 @@ export const clampZoom = (z) => Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z));
 export function zoomToFit() {
   const el = document.querySelector(".tl-scroll");
   const dur = Math.max(1, projectDuration(getState().project));
-  setState({ zoomFit: true, zoom: clampZoom(((el?.clientWidth || 1200) - 70 - 40) / dur) });
+  setState({ zoomFit: true, zoom: clampZoom(((el?.clientWidth || 1200) - (PHONE ? el.clientWidth / 2 + 30 : 110)) / dur) });
   if (el) el.scrollLeft = 0;
 }
 

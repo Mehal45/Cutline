@@ -1,11 +1,15 @@
 // Small shared UI pieces: html tag, fields, sections, keyframable sliders and the curve editor.
+import { PHONE } from "../phone.js";
 import React, { useState } from "react";
 import htm from "htm";
 import { useStore, usePanelTime, getState, checkpoint, edit, editLive, findItem, layoutMain } from "../store.js";
 import { keyAt, keysOf, hasKeys, propAt, EASINGS, easeCurve } from "../keyframes.js";
 import { setAnimatable, toggleKeyframe, clearKeyframes, seek, localTime } from "../actions.js";
 
-export const html = htm.bind(React.createElement);
+// Hints on a phone say "tap", not "click".
+const tapWords = (c) => (typeof c === "string" ? c.replace(/[Rr]ight-click/g, "press and hold").replace(/\bClick/g, "Tap").replace(/\bclick/g, "tap").replace(/\s*\([^()]*(Ctrl|Alt|Shift)[^()]*\)/g, "") : c);
+const make = PHONE ? (type, props, ...kids) => React.createElement(type, props, ...(type === "p" ? kids.map(tapWords) : kids)) : React.createElement;
+export const html = htm.bind(make);
 
 export const fmt = (s) => {
   const m = Math.floor(s / 60), sec = s - m * 60;
@@ -16,7 +20,7 @@ export const Field = ({ label, children }) => html`<label class="field"><span>${
 
 /** A collapsible group in the inspector. */
 export function Section({ title, children, open: initial = true, right }) {
-  const [open, setOpen] = useState(initial);
+  const [open, setOpen] = useState(PHONE || initial);
   return html`<div class=${"section" + (open ? " open" : "")}>
     <div class="section-head" onClick=${() => setOpen(!open)}>
       <span>${title} <i class=${"ico caret icon-chevron-" + (open ? "up" : "down")} /></span>${right && html`<span onClick=${(e) => e.stopPropagation()}>${right}</span>`}

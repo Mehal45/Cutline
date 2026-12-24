@@ -1,8 +1,9 @@
 // Multi-track timeline: timeline effects, text, picture-in-picture layers, the main video track and audio tracks.
-import { PHONE, pinch } from "../phone.js";
+import { PHONE, pinch, holdDrag, keepStill, pickFiles } from "../phone.js";
+import { Film } from "./film.js";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
-  useStore, getState, setState, edit, editLive, checkpoint, undo, redo, layoutMain, projectDuration, isSelected, select, findItem,
+  useStore, getState, setState, subscribe, edit, editLive, checkpoint, undo, redo, layoutMain, projectDuration, isSelected, select, findItem,
   compactTracks, trackFlags, toggleTrackFlag, removeMain, closeMainGaps,
 } from "../store.js";
 import { clipSpeed, TRANSITIONS } from "../engine.js";
@@ -26,7 +27,9 @@ import { lastDur } from "../settings.js";
 import { html, fmt, Icon } from "./kit.js";
 
 const additiveKey = (e) => e.shiftKey || e.ctrlKey || e.metaKey;
-const LABEL = PHONE ? 46 : 150; // room for the track names
+// Room for the track names. On a phone: half the width, so the start of the timeline sits under the fixed playhead.
+let LABEL = PHONE ? Math.round(window.innerWidth / 2) : 150;
+const PINNED = PHONE ? 0 : 150; // how much of the left edge is covered
 const LANE_H = { effect: 34, text: 52, overlay: 52, main: 72, audio: 48 };
 const LANE_KEY = { effect: "effects", overlay: "overlays", audio: "audio" };
 
@@ -51,7 +54,7 @@ export function dragGesture(e, onMove, { onClick, undoable = true, onEnd, scroll
     const edge = 56;
     const speed = (d) => Math.min(48, 4 + d / 2); // faster the further past the edge
     let vx = 0, vy = 0;
-    if (last.clientX < r.left + LABEL + edge) vx = -speed(r.left + LABEL + edge - last.clientX);
+    if (last.clientX < r.left + PINNED + edge) vx = -speed(r.left + PINNED + edge - last.clientX);
     else if (last.clientX > r.right - edge) vx = speed(last.clientX - (r.right - edge));
     if (axis !== "x") {
       if (last.clientY < r.top + 30) vy = -speed((r.top + 30 - last.clientY) * 1.5);
@@ -291,6 +294,21 @@ const rowKey = (row) => (!row ? null : row.dataset.lane === "main" || row.datase
 /** Name, icon and lock / hide / mute buttons on the left of a track. */
 function TrackHead({ k, label, icon, project, hide = true, mute = true }) {
   const f = trackFlags(project, k);
+  if (PHONE) { // one small button before the first clip
+    const show = (e) => {
+      e.stopPropagation();
+      const r = e.currentTarget.getBoundingClientRect();
+      const row = (flag, on, off, a, b) => ({ label: f[flag] ? a : b, icon: f[flag] ? on : off, onClick: () => toggleTrackFlag(k, flag) });
+      setState({ ctxMenu: { x: r.left, y: r.top, items: [{ heading: k === "main" ? "Main track" : label },
+        ...(mute ? [row("muted", "volume-2", "volume-x", "Turn the sound on", "Mute this track")] : []),
+        ...(hide ? [row("hidden", "eye", "eye-off", "Show this track", "Hide this track")] : []),
+        row("locked", "lock-open", "lock", "Unlock this track", "Lock this track")] } });
+    };
+    const main = k === "main";
+    if (main && !project.main.length) return null;
+    return html`<button class=${"lane-btn" + (f.muted || f.hidden || f.locked ? " on" : "")} title=${label} onPointerDown=${(e) => e.stopPropagation()} onClick=${show}>
+      <${Icon} n=${f.locked ? "lock" : f.hidden ? "eye-off" : f.muted ? "volume-x" : main ? "volume-2" : icon} /></button>`;
+  }
   const b = (flag, on, off, title) => html`<button class=${f[flag] ? "on" : ""} title=${title}
     onClick=${(e) => { e.stopPropagation(); toggleTrackFlag(k, flag); }}><${Icon} n=${f[flag] ? on : off} /></button>`;
   return html`<div class="track-label" onPointerDown=${(e) => e.stopPropagation()}>
@@ -324,7 +342,7 @@ export function Timeline() {
   const inner = useRef();
   const [marquee, setMarquee] = useState(null);
   const [ghost, setGhost] = useState(null); // floating clip while dragging between tracks
-  const [viewW, setViewW] = useState(1200);
+  const [viewW, setViewW] = useState(PHONE ? window.innerWidth : 1200);
 
   useEffect(() => {
     const ro = new ResizeObserver(() => setViewW(scroller.current?.clientWidth || 1200));
@@ -341,13 +359,16 @@ export function Timeline() {
   const shiftPx = (i) => (shiftFrom >= 0 && i >= shiftFrom ? trimShift.px : 0);
   const dur = projectDuration(project);
   // Always room to drag past the end, and never narrower than the visible area at any zoom.
-  const total = Math.max(dur + Math.max(10, dur * 0.25), (viewW - LABEL) / zoom, 20);
+  if (PHONE) LABEL = Math.round(viewW / 2);
+  const total = PHONE ? dur + (viewW - LABEL) / zoom : Math.max(dur + Math.max(10, dur * 0.25), (viewW - LABEL) / zoom, 20);
 
   const tool = useStore((s) => s.tool);
   const prevZoom = useRef(zoom);
   // Track names stay pinned to the left edge while scrolling sideways (no re-render needed).
   const pinLabels = () => inner.current?.style.setProperty("--sx", (scroller.current?.scrollLeft || 0) + "px");
   useLayoutEffect(pinLabels);
+
+  useSlide(scroller, zoom, viewW);
 
   const timeAt = (clientX) => {
     const r = scroller.current.getBoundingClientRect();
@@ -362,7 +383,7 @@ export function Timeline() {
       onMove: (k, _r, x) => {
         const z = clampZoom(z0 * k);
         setState({ zoom: z });
-        requestAnimationFrame(() => { const el = scroller.current; if (el) el.scrollLeft = Math.max(0, LABEL + t0 * z - (x - el.getBoundingClientRect().left)); });
+        if (!PHONE) requestAnimationFrame(() => { const el = scroller.current; if (el) el.scrollLeft = Math.max(0, LABEL + t0 * z - (x - el.getBoundingClientRect().left)); });
       },
     });
   }, []);
@@ -390,6 +411,7 @@ export function Timeline() {
   useLayoutEffect(() => {
     const z0 = prevZoom.current;
     prevZoom.current = zoom;
+    if (PHONE) return; // the playhead stays in the middle (useSlide)
     if (z0 === zoom || getState().zoomFit) { setState({ zoomFit: false }); return; }
     const el = scroller.current;
     const t = getState().time;
@@ -406,7 +428,7 @@ export function Timeline() {
     if (row?.classList.contains("locked") && e.button === 0 && e.target.closest("[data-kind], .handle")) {
       e.preventDefault();
       e.stopPropagation();
-      toast("This track is locked — click the 🔒 on the left to unlock it");
+      toast(PHONE ? "This track is locked. Tap the lock before its first clip to unlock it" : "This track is locked — click the 🔒 on the left to unlock it");
       return;
     }
     if (e.button === 1 || (tool === "hand" && e.button === 0)) {
@@ -450,6 +472,7 @@ export function Timeline() {
         window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", up);
         if (ev.type === "pointercancel" || Math.hypot(ev.clientX - x0, ev.clientY - y0) > 8) return;
         select([]);
+        if (PHONE) return;
         if (getState().playing) pause();
         seek(timeAt(ev.clientX));
       };
@@ -533,6 +556,7 @@ export function Timeline() {
     const maxSrc = !media || media.kind === "image" ? 1e9 : media.duration;
     const sp = clipSpeed(item);
     const onBody = (e) => {
+      if (PHONE && e.pointerType === "touch" && !e.held) { e.stopPropagation(); return holdDrag(e, { tap: () => pick(e, kind, item.id), drag: (first) => onBody({ ...first, held: true }) }); }
       pick(e, kind, item.id);
       // Drag moves every selected item of this lane together; layers/audio/effects can also change track.
       const movers = getState().project[lane].filter((x) => isSelected(kind, x.id)).map((x) => structuredClone(x));
@@ -644,6 +668,7 @@ export function Timeline() {
    */
   const mainDrag = (e, s, media) => {
     if (e.button !== 0) return;
+    if (PHONE && e.pointerType === "touch" && !e.held) { e.stopPropagation(); return holdDrag(e, { tap: () => pick(e, "main", s.id), drag: (first) => mainDrag({ ...first, held: true }, s, media) }); }
     pick(e, "main", s.id);
     const grab = timeAt(e.clientX) - s.start; // where in the clip it was grabbed
     let drop = null;
@@ -825,7 +850,7 @@ export function Timeline() {
   const maxTrack = (list) => Math.max(-1, ...(list || []).map((x) => x.track ?? 0));
   const effectTracks = [...Array(maxTrack(project.effects) + 1).keys()];
   const textTracks = [...Array(maxTrack(project.texts) + 1).keys()].reverse();
-  if (!textTracks.length) textTracks.push(0);
+  if (!textTracks.length && !PHONE) textTracks.push(0);
   const overlayTracks = [...Array(maxTrack(project.overlays) + 1).keys()].reverse();
   const audioTracks = [...Array(maxTrack(project.audio) + 1).keys()];
 
@@ -848,7 +873,7 @@ export function Timeline() {
           onClick=${() => closeCompound(trail.length - 1 - i)}><${Icon} n="layers" /> ${name}</button>`)}
       <span class="crumb-note">Editing inside a compound clip. Changes apply everywhere it's used.</span>
     </div>`}
-    <div class="tl-toolbar">
+    ${!PHONE && html`<div class="tl-toolbar">
       <span class="tgroup">
         <button class=${"ibtn" + (!tool ? " on" : "")} onClick=${() => setState({ tool: null })} title="Select (V)"><${Icon} n="mouse-pointer-2" /></button>
         <button class=${"ibtn" + (tool === "razor" ? " on" : "")} onClick=${() => setState({ tool: tool === "razor" ? null : "razor" })} title="Razor: click a clip to cut it (B)"><${Icon} n="scissors-line-dashed" /></button>
@@ -888,9 +913,10 @@ export function Timeline() {
         onChange=${(e) => setState({ zoom: clampZoom(ZOOM_MIN * Math.pow(ZOOM_MAX / ZOOM_MIN, +e.target.value / 1000)) })} />
       <button class="ibtn" onClick=${() => zoomTimeline(1.25)} title="Zoom in (+, Ctrl + wheel)"><${Icon} n="zoom-in" /></button>
       <button class="ibtn" onClick=${zoomToFit} title="Fit the whole project (Shift+Z)"><${Icon} n="maximize-2" /></button>
-    </div>
+    </div>`}
+    ${PHONE && html`<div class="ph-fixed" />`}
     <div class=${"tl-scroll" + (tool ? " tool-" + tool : "")} ref=${scroller} onScroll=${pinLabels}>
-      <div class="tl-inner" ref=${inner} style=${{ width: LABEL + total * zoom }} onPointerDownCapture=${onToolPointerDown} onPointerDown=${onTracksPointerDown}
+      <div class="tl-inner" ref=${inner} style=${{ width: LABEL + total * zoom, "--start": LABEL + "px" }} onPointerDownCapture=${onToolPointerDown} onPointerDown=${onTracksPointerDown}
         onDragOver=${onDragOver} onDragLeave=${(e) => { if (!inner.current.contains(e.relatedTarget)) setGhost(null); }} onDrop=${onDrop}
         onAuxClick=${(e) => e.button === 1 && e.preventDefault()}
         onPointerMove=${(e) => {
@@ -900,7 +926,7 @@ export function Timeline() {
           setState({ hoverTime: t >= 0 ? Math.min(t, projectDuration(s.project)) : null });
         }}
         onPointerLeave=${() => getState().hoverTime != null && setState({ hoverTime: null })}>
-        <div class="ruler" onPointerDown=${(e) => { e.stopPropagation(); scrub(e); }}>
+        <div class="ruler" onPointerDown=${(e) => { if (PHONE) return; e.stopPropagation(); scrub(e); }}>
           ${ticks.map((s) => html`<div class="tick" key=${s} style=${{ left: LABEL + s * zoom }}>${tickLabel(s)}</div>`)}
           ${(project.markers || []).map((m, i, all) => html`<${Marker} key=${m.id} m=${m} zoom=${zoom} scroller=${scroller}
             room=${((all[i + 1]?.t ?? total) - m.t) * zoom} />`)}
@@ -919,7 +945,7 @@ export function Timeline() {
 
         ${overlayTracks.map((tr) => html`<div class=${"track lane-overlay" + (trackFlags(project, `overlay:${tr}`).locked ? " locked" : "") + (trackFlags(project, `overlay:${tr}`).hidden ? " hidden" : "")} data-lane="overlay" data-track=${tr} key=${"o" + tr}>
           <${TrackHead} k=${`overlay:${tr}`} label=${`Layer ${tr + 1}`} icon="layers" project=${project} />
-          ${project.overlays.filter((x) => (x.track ?? 0) === tr).map((x) => laneItem("overlay", x, "overlay", project.media[x.mediaId]?.name, fxBadges(x, "overlay")))}
+          ${project.overlays.filter((x) => (x.track ?? 0) === tr).map((x) => laneItem("overlay", x, "overlay", project.media[x.mediaId]?.name, [PHONE && html`<${Film} key="film" media=${project.media[x.mediaId]} item=${x} zoom=${zoom} />`, ...fxBadges(x, "overlay")]))}
         </div>`)}
 
         <div class=${"track main-track" + (trackFlags(project, "main").locked ? " locked" : "") + (trackFlags(project, "main").hidden ? " hidden" : "")} data-lane="main">
@@ -956,6 +982,8 @@ export function Timeline() {
                     if (!free) setState({ mainTrimShift: { id: s.id, px: cut * zoom } });
                   }, { scroll: scroller.current, tip: () => trimText("main", s.id), onEnd: () => setState({ mainTrimShift: null }) });
                 }} title="Drag to trim or extend the start" />
+                ${PHONE && html`<${Film} media=${media} item=${s} zoom=${zoom} />`}
+                ${PHONE && isSelected("main", s.id) && html`<b class="seg-dur">${s.dur.toFixed(1)}s</b>`}
                 <span class="label">${media?.kind === "compound" && html`<${Icon} n="layers" /> `}${media?.name}</span>
                 ${hasCurve(s) ? html`<b class="speed-badge" title="Speed curve">〰 curve</b>` : sp !== 1 && html`<b class="speed-badge">${+sp.toFixed(2)}×</b>`}
                 ${fxBadges(s, "main")}
@@ -999,7 +1027,9 @@ export function Timeline() {
                   }}>◆</div>`}
             <//>`;
           })}
-          ${segs.length === 0 && html`<div class="empty">${PHONE ? "Your clips go here" : "Drag clips here from the library, or preview one and press “Add to timeline”"}</div>`}
+          ${segs.length === 0 && (PHONE ? html`<button class="first-clip" onClick=${addClips}><${Icon} n="plus" /> Add videos or photos</button>`
+            : html`<div class="empty">Drag clips here from the library, or preview one and press “Add to timeline”</div>`)}
+          ${PHONE && segs.length > 0 && html`<button class="add-clip" title="Add videos or photos" onPointerDown=${(e) => e.stopPropagation()} onClick=${addClips}><${Icon} n="plus" size=${22} /></button>`}
         </div>
 
         ${audioTracks.map((tr) => html`<div class=${"track lane-audio" + (trackFlags(project, `audio:${tr}`).locked ? " locked" : "") + (trackFlags(project, `audio:${tr}`).hidden ? " hidden" : "")} data-lane="audio" data-track=${tr} key=${"a" + tr}>
@@ -1010,6 +1040,10 @@ export function Timeline() {
           })}
         </div>`)}
 
+        ${PHONE && segs.length > 0 && html`<div class="add-row">
+          ${!project.audio.length && html`<button onClick=${() => setState({ phoneGroup: "audio", selection: [], sheet: null })}><${Icon} n="music" /> Add audio</button>`}
+          ${!project.texts.length && html`<button onClick=${() => setState({ phoneGroup: "text", selection: [], sheet: null })}><${Icon} n="type" /> Add text</button>`}
+        </div>`}
         ${marquee && html`<div class="marquee" style=${marquee} />`}
         ${ghost?.line != null && html`<div class="insert-line" style=${{ left: ghost.line }} />`}
         ${ghost?.width != null && html`<div class=${"drag-ghost " + ghost.lane} style=${{ left: ghost.left, top: ghost.top, width: ghost.width, height: ghost.height }}>${ghost.label}</div>`}
@@ -1072,6 +1106,63 @@ function Marker({ m, zoom, scroller, room }) {
   </div>`;
 }
 
+/** Phone: the playhead stays in the middle; sliding the timeline moves the time, and playing slides the timeline. */
+function useSlide(scroller, zoom, viewW) {
+  const st = useRef({ own: 0, finger: 0 }).current;
+  useEffect(() => PHONE ? keepStill(scroller.current) : undefined, []);
+  useLayoutEffect(() => {
+    if (!PHONE) return;
+    const el = scroller.current;
+    let quiet = 0;
+    const put = () => {
+      if (st.finger) return; // the finger (or its fling) leads
+      const want = getState().time * getState().zoom;
+      if (Math.abs(el.scrollLeft - want) > 0.6) el.scrollLeft = want;
+      st.own = el.scrollLeft;
+    };
+    const onScroll = () => {
+      if (Math.abs(el.scrollLeft - st.own) < 1) return;
+      if (!st.finger && getState().time * getState().zoom > el.scrollWidth - el.clientWidth + 1) return put(); // the timeline got shorter
+      st.finger = 1; st.own = el.scrollLeft;
+      if (getState().playing) pause();
+      seek(el.scrollLeft / getState().zoom);
+      clearTimeout(quiet);
+      quiet = setTimeout(() => { st.finger = 0; }, 140);
+    };
+    put();
+    let last = getState().time;
+    const off = subscribe(() => { const t = getState().time; if (t !== last) { last = t; if (getState().playing) { st.finger = 0; } put(); } });
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => { off(); clearTimeout(quiet); st.finger = 0; el.removeEventListener("scroll", onScroll); };
+  }, [zoom, viewW]);
+}
+
+/** Phone: picks videos and photos and puts them on the main track, at the cut nearest the playhead. */
+export function addClips() {
+  pickFiles("video/*,image/*", async (files) => {
+    const p0 = getState().project, t = getState().time;
+    let index = p0.main.length ? mainIndexAt(p0, t, null) : 0;
+    if (t >= projectDuration(p0) - 0.05) index = p0.main.length;
+    for (const id of await importFiles(files)) {
+      const m = getState().project.media[id];
+      if (m) addMediaToTimeline(m, "main", { index: index++, range: { in: 0, dur: m.duration } });
+    }
+    select([]);
+  });
+}
+
+/** Phone: a main-track clip becomes a layer at the same time. */
+export function mainToLayer(id) {
+  edit((d) => {
+    const s = layoutMain(d).find((x) => x.id === id), clip = d.main.find((x) => x.id === id);
+    if (!clip) return;
+    d.main = d.main.filter((x) => x.id !== id);
+    d.overlays.push({ id, ...pickLook(clip), track: freeTrackFrom(d.overlays, 0, s.start, clip.dur), start: s.start });
+    compactTracks(d);
+  });
+  setState({ selection: [{ kind: "overlay", id }] });
+}
+
 function Playhead({ scroller, onGrab }) {
   const time = useStore((s) => s.time);
   const zoom = useStore((s) => s.zoom);
@@ -1079,14 +1170,14 @@ function Playhead({ scroller, onGrab }) {
   const sl = useScrollLeft(scroller);
   useEffect(() => {
     const el = scroller.current;
-    if (!playing || !el) return;
+    if (PHONE || !playing || !el) return;
     const x = LABEL + time * zoom, view = el.clientWidth - LABEL;
     const rel = x - el.scrollLeft - LABEL; // position inside the visible track area
     if (rel < 0 || rel > view) el.scrollLeft = Math.max(0, x - LABEL - view / 3);
     else if (rel > view / 2) el.scrollLeft = x - LABEL - view / 2;
   }, [playing, time, zoom]);
   // Scrolled past it: the line stops at the edge of the track area instead of sliding over the track names.
-  if (LABEL + time * zoom - sl < LABEL - 1) return null;
+  if (PHONE || LABEL + time * zoom - sl < LABEL - 1) return null;
   return html`<div class="playhead" style=${{ left: LABEL + time * zoom }}>
     <i class="ph-grab" title="Drag the playhead" onPointerDown=${onGrab} />
   </div>`;

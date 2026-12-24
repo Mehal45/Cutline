@@ -44,7 +44,8 @@ setState({ snap: true, ...(() => { try { return JSON.parse(localStorage.getItem(
   rememberText: (() => { try { return !!localStorage.getItem("cutline.rememberText"); } catch { return false; } })(),
   previewFps: (() => { try { return +localStorage.getItem("cutline.previewFps") || 60; } catch { return 60; } })() });
 
-import { PHONE, sheet, watchSheets, pinch } from "./phone.js";
+import { PHONE, sheet, pinch, screenShape } from "./phone.js";
+import { PhoneTools, PhoneSheet, PhoneTransport } from "./ui/phone-ui.js";
 const HEADLESS = !!(typeof window !== "undefined" && window.cutlineDesktop?.headless && new URLSearchParams(location.search).has("headless"));
 if (!HEADLESS) startProxies(); // preview proxies only matter in the editor
 loadSettings();
@@ -163,7 +164,7 @@ function MainMenu({ onShortcuts, onExport }) {
     catch (err) { toast(err.message); }
   };
   return html`<div class="menu">
-    <button class="menu-btn" onClick=${() => setOpen(!open)}>Menu <${Icon} n="chevron-down" /></button>
+    <button class="menu-btn" title="Menu" onClick=${() => setOpen(!open)}>${PHONE ? html`<${Icon} n="ellipsis" size=${20} />` : html`Menu <${Icon} n="chevron-down" />`}</button>
     <input ref=${input} type="file" accept=".cutline,application/json" hidden onChange=${(e) => { const f = e.target.files[0]; e.target.value = ""; if (f) openProject(f); }} />
     ${open && html`<div class="menu-list">
       ${desktop && html`<button onClick=${run(() => setState({ home: true }))}>Home (recent projects)</button>`}
@@ -177,9 +178,9 @@ function MainMenu({ onShortcuts, onExport }) {
       <button onClick=${run(snapshot)}>Export this frame (PNG)</button>
       <button onClick=${run(exportAudio)}>Export audio (WAV)</button>
       <hr />
-      <button onClick=${run(undo)}>Undo <kbd>Ctrl+Z</kbd></button>
+      ${!PHONE && html`<button onClick=${run(undo)}>Undo <kbd>Ctrl+Z</kbd></button>
       <button onClick=${run(redo)}>Redo <kbd>Ctrl+Y</kbd></button>
-      <button onClick=${run(onShortcuts)}>Keyboard shortcuts <kbd>?</kbd></button>
+      <button onClick=${run(onShortcuts)}>Keyboard shortcuts <kbd>?</kbd></button>`}
       <button onClick=${run(() => setState({ settingsOpen: true }))}>Settings… <kbd>Ctrl+,</kbd></button>
     </div>`}
   </div>`;
@@ -194,7 +195,18 @@ function SaveStatus() {
 
 function Header({ onExport, onShortcuts }) {
   useStore((s) => s.projectPath); // re-render when another project is opened or saved under a new name
-  const name = projectName();
+  const name = projectName(), home = useStore((s) => s.home);
+  const size = useStore((s) => Math.min(s.project.width, s.project.height));
+  if (PHONE && home) return html`<header class="topbar"><div class="brand"><${Icon} n="scissors" /> Cutline</div><div />
+    <button class="ibtn" title="Settings" onClick=${() => setState({ settingsOpen: true })}><${Icon} n="settings" size=${20} /></button></header>`;
+  if (PHONE) return html`<header class="topbar">
+    <button class="ibtn" title="Back to your projects" onClick=${() => { saveQuietly(); setState({ home: !!desktop, sheet: null }); }}><${Icon} n="chevron-left" size=${24} /></button>
+    <div class="title ell">${name}</div>
+    <div class="row">
+      <${MainMenu} onShortcuts=${onShortcuts} onExport=${onExport} />
+      <button class="export-btn" onClick=${onExport}>${size}p <${Icon} n="upload" /> Export</button>
+    </div>
+  </header>`;
   return html`<header class="topbar">
     <div class="row">
       <div class="brand"><${Icon} n="scissors" /> Cutline</div>
@@ -240,7 +252,7 @@ const SUB_NAV = {
 
 function LeftPanel() {
   const tab = useStore((s) => s.libTab) || "media", setTab = (libTab) => setState({ libTab });
-  const [subs, setSubs] = useState({});
+  const subs = useStore((s) => s.libSubs) || {}, setSubs = (libSubs) => setState({ libSubs });
   const sub = subs[tab] ?? SUB_NAV[tab][0][0];
   const strip = useRef();
   return html`<aside class="panel left">
@@ -451,11 +463,11 @@ function Player() {
       <${FullscreenBar} stage=${stage} duration=${duration} />
       ${duration <= 0 && html`<div class="stage-hint">
         <b>The timeline is empty</b>
-        ${PHONE ? html`<span>Tap <b>Media</b> below, import a video, then press its <b>+</b></span>` : html`<span>This screen shows your timeline. Click a video in the library on the left to watch it here,
+        ${PHONE ? html`<span>Tap <b>Add videos or photos</b> below to begin</span>` : html`<span>This screen shows your timeline. Click a video in the library on the left to watch it here,
           then press <b>Add to timeline</b> (or double-click it, or drag it onto the timeline).</span>`}
       </div>`}
     </div>
-    <div class="transport">
+    ${PHONE ? html`<${PhoneTransport} stage=${stage} duration=${duration} time=${html`<${TimeReadout} />`} />` : html`<div class="transport">
       <span class="tc"><b><${TimeReadout} /></b> <span>${fmt(duration)}</span></span>
       <span class="tcenter">
         <button class="ibtn" onClick=${() => seek(0)} title="Go to start (Home)"><${Icon} n="skip-back" /></button>
@@ -481,7 +493,7 @@ function Player() {
         </select>
         <button class="ibtn" title="Full screen" onClick=${() => (document.fullscreenElement ? document.exitFullscreen() : stage.current.requestFullscreen?.())}><${Icon} n="maximize" /></button>
       </span>
-    </div>
+    </div>`}
   </section>`;
 }
 
@@ -681,7 +693,7 @@ function TransformOverlay({ rect }) {
           onPointerDown=${(e) => startScale(e, kind, item)} />`)}
         ${single && item.shape && ["n", "s", "e", "w"].map((c) => html`<div key=${c} class=${"knob " + c} title=${`Drag to stretch the ${c === "n" || c === "s" ? "height" : "width"}`}
           onPointerDown=${(e) => startStretch(e, item, c)} />`)}
-        ${single && kind === "text" && !item.shape && ["w", "e"].map((c) => html`<div key=${c} class=${"knob " + c} title="Drag to make the text box wider or narrower (wider = fewer lines)"
+        ${single && kind === "text" && !item.shape && !(PHONE && item.oneLine) && ["w", "e"].map((c) => html`<div key=${c} class=${"knob " + c} title="Drag to make the text box wider or narrower (wider = fewer lines)"
           onPointerDown=${(e) => startBoxWidth(e, item)} />`)}
         ${single && html`<div class="rot" title="Rotate (Shift snaps to 15°)" onPointerDown=${(e) => startRotate(e, kind, item)} />`}
       </div>`;
@@ -1064,27 +1076,6 @@ function Toast() {
 
 // ---------------- app + keyboard ----------------
 
-/** Phone: the row of tools along the bottom, and the sheet they open. */
-function PhoneDock() {
-  const open = useStore((s) => s.sheet), tab = useStore((s) => s.libTab) || "media", picked = useStore((s) => s.selection.length);
-  const lib = (k) => (open === "lib" && tab === k ? sheet(null) : setState({ libTab: k, sheet: "lib" }));
-  return html`<nav class="dock">
-    ${picked > 0 && html`<button class=${"edit" + (open === "edit" ? " on" : "")} onClick=${() => sheet(open === "edit" ? null : "edit")}><${Icon} n="sliders-horizontal" /><span>Edit</span></button>`}
-    ${LIB_TABS.map(([k, l, icon]) => html`<button key=${k} class=${open === "lib" && tab === k ? "on" : ""} onClick=${() => lib(k)}><${Icon} n=${icon} /><span>${l}</span></button>`)}
-    <button class=${open === "edit" && !picked ? "on" : ""} onClick=${() => { setState({ selection: [], sheet: null }); setState({ sheet: "project" }); }}><${Icon} n="ratio" /><span>Canvas</span></button>
-  </nav>`;
-}
-function PhoneSheet() {
-  const open = useStore((s) => s.sheet), tab = useStore((s) => s.libTab) || "media";
-  useEffect(() => watchSheets(), []);
-  if (!open) return null;
-  return html`<div class="sheet">
-    <div class="sheet-head"><span>${open === "lib" ? LIB_TABS.find(([k]) => k === tab)?.[1] : open === "project" ? "Canvas" : "Edit"}</span>
-      <button class="ibtn" title="Close" onClick=${() => sheet(null)}><${Icon} n="chevron-down" size=${22} /></button></div>
-    ${open === "lib" ? html`<${LeftPanel} />` : html`<${Inspector} />`}
-  </div>`;
-}
-
 function useShortcuts(openShortcuts, openExport) {
   useEffect(() => {
     const onKey = (e) => {
@@ -1211,22 +1202,25 @@ function App() {
     return () => window.removeEventListener("wheel", noPageZoom);
   }, []);
   const cols = useColumns();
+  const panel = useStore((s) => s.sheet), shape = useStore((s) => s.phoneShape);
   const settingsOpen = useStore((s) => s.settingsOpen);
   // The phone's Back button closes what's on top first (see src/android.js).
   useEffect(() => { window.__cutlineBack = () => {
     if (dialog) setDialog(null);
     else if (getState().settingsOpen) setState({ settingsOpen: false });
     else if (getState().ctxMenu) setState({ ctxMenu: null });
+    else if (getState().cropping) setState({ cropping: null });
     else if (getState().sheet) sheet(null);
     else if (getState().selection.length) select([]);
+    else if (getState().phoneGroup) setState({ phoneGroup: null });
     else if (desktop && !getState().home) { saveQuietly(); setState({ home: true }); }
     else return false;
     return true;
   }; }, [dialog]);
-  if (PHONE) return html`<div class="app" style=${{ gridTemplateRows: home ? "46px auto minmax(0, 1fr)" : "46px auto minmax(0, 1fr) 36% auto" }}>
+  if (PHONE) return html`<div class=${"app" + (home ? " at-home" : "") + (panel ? " panel-" + panel : "")} data-shape=${shape}>
     <${Header} onExport=${() => setDialog("export")} onShortcuts=${() => setDialog("shortcuts")} />
-    <div class="notices"><${RecoveryBar} />${!home && html`<${RelinkBar} />`}</div>
-    ${home ? html`<${Home} />` : html`<${Player} /><${Timeline} /><${PhoneDock} /><${PhoneSheet} />`}
+    <div class="notices"><${UpdateBar} /><${RecoveryBar} />${!home && html`<${RelinkBar} />`}</div>
+    ${home ? html`<${Home} />` : html`<${Player} /><${Timeline} /><${PhoneTools} /><${PhoneSheet} Library=${LeftPanel} />`}
     <${Toast} />
     <input id="import-any" type="file" multiple accept="video/*,image/*,audio/*" hidden
       onChange=${(e) => { importFiles([...e.target.files]); e.target.value = ""; }} />

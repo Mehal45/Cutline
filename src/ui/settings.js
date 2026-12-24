@@ -47,7 +47,7 @@ export function SettingsDialog({ onClose }) {
       <div class="row between"><h3><${Icon} n="settings" /> Settings</h3><button onClick=${onClose}>✕</button></div>
       <div class="set-body">
         <nav class="set-nav">
-          ${SECTIONS.filter(([k]) => !desktop?.android || (k !== "performance" && k !== "updates")).map(([k, label, icon]) => html`<button key=${k} class=${sec === k ? "on" : ""} onClick=${() => setSec(k)}><${Icon} n=${icon} /> ${label}</button>`)}
+          ${SECTIONS.filter(([k]) => !desktop?.android || k !== "performance").map(([k, label, icon]) => html`<button key=${k} class=${sec === k ? "on" : ""} onClick=${() => setSec(k)}><${Icon} n=${icon} /> ${label}</button>`)}
         </nav>
         <div class="set-page">
           ${sec === "projects" && html`

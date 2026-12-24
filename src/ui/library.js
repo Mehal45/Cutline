@@ -27,7 +27,7 @@ function previewSource() {
   if (live && !empty) {
     x.fillStyle = "#000";
     x.fillRect(0, 0, 320, 180);
-    const r = Math.min(320 / live.width, 180 / live.height);
+    const r = Math[PHONE ? "max" : "min"](320 / live.width, 180 / live.height);
     x.drawImage(live, (320 - live.width * r) / 2, (180 - live.height * r) / 2, live.width * r, live.height * r);
     return c;
   }
@@ -54,7 +54,12 @@ function Thumb({ settings, source }) {
 
 function useSource(deps) {
   const [src, setSrc] = useState(null);
-  useEffect(() => { setSrc(previewSource()); }, deps);
+  // On a phone the player changes size as the panel opens, which empties it for a moment.
+  useEffect(() => {
+    if (!PHONE) { setSrc(previewSource()); return; }
+    const t = setTimeout(() => setSrc(previewSource()), 160);
+    return () => clearTimeout(t);
+  }, deps);
   return [src, () => setSrc(previewSource())];
 }
 

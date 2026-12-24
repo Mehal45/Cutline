@@ -8,6 +8,7 @@ import { html, Icon } from "./kit.js";
 
 const updates = typeof window !== "undefined" ? window.cutlineDesktop?.updates : null;
 export const canUpdate = !!updates;
+const phone = !!updates && !!window.cutlineDesktop.android; // Android: downloads by itself, then one tap installs it
 
 const status = () => getState().update || { phase: "idle" };
 const put = (patch) => setState({ update: { ...status(), ...patch } });
@@ -20,6 +21,7 @@ export async function checkForUpdates(manual = false) {
     const info = await updates.check();
     if (!info.available) return put({ phase: "latest", info });
     put({ phase: getState().update?.ready === info.version ? "ready" : "available", info, hidden: !manual && skipped() === info.version });
+    if (phone && status().phase === "available" && !status().hidden) downloadUpdate();
   } catch (e) {
     put({ phase: manual ? "error" : "idle", error: String(e?.message || e) });
   }
@@ -51,6 +53,10 @@ const later = () => { const v = status().info?.version; try { if (v) localStorag
 export function startUpdateChecks() {
   if (!updates) return;
   updates.onProgress((p) => put({ progress: p }));
+  // Nothing in it: you pressed Cancel in Android's own question, so the update just stays ready.
+  updates.onFailed?.((why) => put(why ? { phase: "error", error: why } : { phase: "ready" }));
+  // Back in Cutline without an answer to that question: offer the update again. (An installed update closes the app.)
+  if (phone) window.addEventListener("focus", () => setTimeout(() => status().phase === "installing" && document.hasFocus() && put({ phase: "ready" }), 2500));
   const auto = () => settings().autoUpdate !== false && checkForUpdates(false);
   setTimeout(auto, 8000);
   setInterval(auto, 6 * 3600 * 1000);
@@ -69,6 +75,7 @@ export function UpdateBar() {
   const u = useStore((s) => s.update);
   const [notes, setNotes] = useState(false);
   if (!u || u.hidden || !["available", "downloading", "ready", "installing", "error"].includes(u.phase) || (u.phase === "error" && !u.info)) return null;
+  if (phone && !u.manual && u.phase === "downloading") return null; // quietly in the background
   const v = u.info?.version;
   return html`<div class="update-bar">
     <${Icon} n="download" />
@@ -80,14 +87,15 @@ export function UpdateBar() {
     ${u.phase === "downloading" && html`<span>Downloading Cutline ${v}… ${Math.round((u.progress || 0) * 100)}%</span>
       <span class="upd-progress"><i style=${{ width: `${Math.round((u.progress || 0) * 100)}%` }} /></span>
       <span class="spacer" />`}
-    ${u.phase === "ready" && html`<span><b>Cutline ${v}</b> is ready. Cutline will save your project, close, update and open again.</span>
+    ${u.phase === "ready" && html`<span><b>Cutline ${v}</b> is ready. ${phone ? "Your project is saved first." : "Cutline will save your project, close, update and open again."}</span>
+      ${phone && html`<button class="link" onClick=${() => setNotes(!notes)}>What's new</button>`}
       <span class="spacer" />
-      <button class="primary" onClick=${installUpdate}>Restart & update</button>
-      <button onClick=${() => put({ hidden: true })}>Later</button>`}
-    ${u.phase === "installing" && html`<span>Installing Cutline ${v} — it will open again in a moment…</span><span class="spacer" />`}
+      <button class="primary" onClick=${installUpdate}>${phone ? "Update" : "Restart & update"}</button>
+      <button onClick=${() => (phone ? later() : put({ hidden: true }))}>Later</button>`}
+    ${u.phase === "installing" && html`<span>${phone ? `Updating to Cutline ${v}. When it closes, open Cutline again.` : `Installing Cutline ${v} — it will open again in a moment…`}</span><span class="spacer" />`}
     ${u.phase === "error" && html`<span class="warn">Update failed: ${u.error}</span><span class="spacer" />
       <button onClick=${downloadUpdate}>Try again</button><button onClick=${() => put({ hidden: true })}>✕</button>`}
-    ${notes && u.phase === "available" && html`<div class="upd-pop"><${Notes} info=${u.info} /></div>`}
+    ${notes && (u.phase === "available" || (phone && u.phase === "ready")) && html`<div class="upd-pop"><${Notes} info=${u.info} /></div>`}
   </div>`;
 }
 
@@ -109,9 +117,9 @@ export function UpdatesSection({ Row }) {
       <${Notes} info=${u.info} />
       ${u.phase === "available" && html`<button class="primary" onClick=${downloadUpdate}>${u.info.canInstall ? "Update now" : "Download"}</button>`}
       ${u.phase === "downloading" && html`<p>Downloading… ${Math.round((u.progress || 0) * 100)}%</p>`}
-      ${u.phase === "ready" && html`<button class="primary" onClick=${installUpdate}>Restart & update</button>`}
-      ${u.phase === "installing" && html`<p>Installing — Cutline will open again in a moment…</p>`}
+      ${u.phase === "ready" && html`<button class="primary" onClick=${installUpdate}>${phone ? "Update" : "Restart & update"}</button>`}
+      ${u.phase === "installing" && html`<p>${phone ? "Updating. When Cutline closes, open it again." : "Installing — Cutline will open again in a moment…"}</p>`}
     </div>`}
-    <${Row} label="Automatic checks" hint="Look for a new version when Cutline opens (nothing is installed without your click).">
+    <${Row} label="Automatic checks" hint=${phone ? "Gets a new version in the background when Cutline opens. You tap Update to install it." : "Look for a new version when Cutline opens (nothing is installed without your click)."}>
       <label class="check"><input type="checkbox" checked=${settings().autoUpdate !== false} onChange=${(e) => setSetting("autoUpdate", e.target.checked)} /> Check for updates automatically</label><//>`;
 }

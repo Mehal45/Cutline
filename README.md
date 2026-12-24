@@ -39,13 +39,13 @@ To remove it: **Settings → Apps → Installed apps → Cutline → Uninstall**
 3. Android asks whether your browser may install apps, because Cutline isn't from the Play Store. Tap **Settings**, turn on **Allow from this source**, and go back.
 4. Tap **Install**, then **Open**.
 
-Finished videos are in your gallery, in **Movies › Cutline**. Pinch to zoom the timeline, and press and hold a clip for its menu. To update later, download the new file the same way and install it over the old one; your projects stay.
+Finished videos are in your gallery, in **Movies › Cutline**. Pinch to zoom the timeline, and press and hold a clip for its menu. Cutline updates itself: when a new version is ready, tap **Update** in the bar at the top; your projects stay. The first time, Android asks you to allow Cutline to install updates.
 
 ### Good to know
 
 - **Internet:** on a computer, Cutline needs a connection to start, because a few editor libraries load online. The Android app starts without it. The caption model downloads once, the first time you use Auto captions.
 - **Your videos never leave your device.** Editing, captions and export all run locally.
-- **Updates:** Cutline checks for a new version when it opens and shows a bar when one is out. On Windows, click **Update now**, then **Restart & update**: it saves your project, installs the new version and opens again. On a Mac the button downloads the new `.dmg`. Check by hand or turn the automatic check off in **Menu › Settings › Updates**. (Versions before 1.23 can't update themselves: install 1.23 once from the release page.)
+- **Updates:** Cutline checks for a new version when it opens and shows a bar when one is out. On Windows, click **Update now**, then **Restart & update**: it saves your project, installs the new version and opens again. On Android it is downloaded in the background and you just tap **Update**. On a Mac the button downloads the new `.dmg`. Check by hand or turn the automatic check off in **Menu › Settings › Updates**. (Versions before 1.23 can't update themselves: install 1.23 once from the release page.)
 
 ## What it can do
 

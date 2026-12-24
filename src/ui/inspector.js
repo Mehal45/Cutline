@@ -511,19 +511,19 @@ function SmoothControls({ kind, item }) {
   </div>`;
 }
 
-function AnimateSection({ kind, item, textOnly, onAnim, note }) {
+function AnimateSection({ kind, item, textOnly, onAnim, note, only }) {
   const set = liveSet(kind, item.id);
   return html`<div>
-    <${Section} title="In & out animation">
+    ${(!only || only === "inout") && html`<${Section} title="In & out animation">
       ${note}
       <${AnimFields} textOnly=${textOnly} anim=${item.anim} onChange=${onAnim || ((k, v) => set((s) => Object.assign(s.anim[k], v)))} />
-    <//>
-    <${MotionSection} kind=${kind} item=${item} />
-    <${Section} title="Keyframe curves">
+    <//>`}
+    ${!only && html`<${MotionSection} kind=${kind} item=${item} />`}
+    ${(!only || only === "keys") && html`<${Section} title="Keyframe curves">
       <p class="muted">Press ◆ next to any slider to add a keyframe at the playhead. Move the playhead, change the value, and it animates between them.</p>
       <${SmoothControls} kind=${kind} item=${item} />
       <${CurveEditor} kind=${kind} id=${item.id} />
-    <//>
+    <//>`}
   </div>`;
 }
 
@@ -777,7 +777,7 @@ function TextInspector({ t }) {
   return html`<${TextInspectorBody} t=${t} />`;
 }
 
-function TextInspectorBody({ t }) {
+function TextInspectorBody({ t, only }) {
   const [tab, setTab] = useState("text");
   const linked = useStore((s) => s.captionLink);
   const captionCount = useStore((s) => s.project.texts.filter((x) => x.caption).length);
@@ -795,6 +795,24 @@ function TextInspectorBody({ t }) {
     <label class="check"><input type="checkbox" checked=${!!linked} onChange=${(e) => setState({ captionLink: e.target.checked })} />
       Apply changes to all ${captionCount} captions</label>
     <button class="mini" onClick=${selectAllCaptions} title="Select every caption on the timeline">Select all</button>
+  </div>`;
+  const allAnim = allCaptions ? setAnimOn(new Set(getState().project.texts.filter((x) => x.caption).map((x) => x.id))) : undefined;
+  if (only) return html`<div>${linkBox}
+    ${only === "words" && html`<textarea rows="3" autoFocus value=${t.text} onFocus=${(e) => t.text === "Your text" && e.target.select()}
+        onChange=${(e) => set((x) => { x.text = e.target.value; delete x.words; })} />
+      ${t.caption && t.words && html`<p class="muted">Editing the text removes word-by-word highlighting for this caption.</p>`}
+      <${LineBreaks} t=${t} />`}
+    ${only === "font" && html`<${TextFontFields} st=${st} setSt=${setSt} />`}
+    ${only === "look" && html`<${TextLookFields} st=${st} setSt=${setSt} />
+      ${t.caption && html`<button class="wide" onClick=${applyAll}>Copy this whole look to all captions</button>`}`}
+    ${only === "three" && html`<${Text3DSection} t=${t} />`}
+    ${only === "inout" && html`<${AnimateSection} only="inout" kind="text" item=${t} textOnly onAnim=${allAnim} />`}
+    ${only === "size" && html`<${TransformSection} kind="text" id=${t.id} />
+      <${KSlider} kind="text" id=${t.id} path="opacity" label="Opacity" min=${0} max=${1} fallback=${1} format=${pct} />
+      <label class="check"><input type="checkbox" checked=${!!t.behind}
+        onChange=${(e) => set((x) => (e.target.checked ? (x.behind = true) : delete x.behind))} /> Behind the person</label>`}
+    ${only === "sound" && html`<${TextSoundSection} t=${t} />`}
+    ${only === "preset" && html`<${SettingsCopyBar} /><${SavePreset} t=${t} /><${RememberText} t=${t} />`}
   </div>`;
   return html`<${Shell} tabs=${[["text", t.caption ? "Caption" : "Text"], ["style", "Style"], ["three", "3D"], ["animate", "Animation"]]} tab=${tab} setTab=${setTab}>
     ${linkBox}
@@ -957,6 +975,35 @@ function EffectInspector({ item }) {
     ${tab === "animate" && html`<${CurveEditor} kind="effect" id=${item.id} />`}
     <button class="danger wide" onClick=${deleteSelection}><${Icon} n="trash-2" /> Delete</button>
   <//>`;
+}
+
+// ---------------- phone: one tool at a time ----------------
+
+export function PhonePanel({ tool }) {
+  const project = useStore((s) => s.project);
+  const sel = useStore((s) => s.selection)[0];
+  const item = sel && findItem(project, sel.kind, sel.id);
+  if (!item || sel.kind === "transition") return html`<${Inspector} />`;
+  const kind = sel.kind, media = project.media[item.mediaId];
+  if (["words", "font", "look", "three", "sound", "preset"].includes(tool) || (kind === "text" && !item.shape && ["inout", "size"].includes(tool)))
+    return html`<div class="ibody"><${TextInspectorBody} key=${item.id + tool} t=${item} only=${tool} /></div>`;
+  return html`<div class="ibody" key=${item.id + tool}>
+    ${tool === "shape" && html`<${ShapeFields} t=${item} />`}
+    ${tool === "speed" && html`<${SpeedFields} speed=${clipSpeed(item)} ids=${[item.id]} kind=${kind} id=${item.id} />`}
+    ${tool === "volume" && html`<${AudioSection} kind=${kind} item=${item} media=${media} />`}
+    ${tool === "inout" && html`<${AnimateSection} only="inout" kind=${kind} item=${item} />`}
+    ${tool === "keys" && (kind === "audio" || kind === "effect" ? html`<${CurveEditor} kind=${kind} id=${item.id} />` : html`<${AnimateSection} only="keys" kind=${kind} item=${item} />`)}
+    ${tool === "motion" && html`<${MotionSection} kind=${kind} item=${item} />`}
+    ${tool === "looks" && html`<${FilterSection} kind=${kind} item=${item} /><${EffectsSection} kind=${kind} item=${item} />`}
+    ${tool === "adjust" && html`<${AdjustSection} kind=${kind} item=${item} />`}
+    ${tool === "mix" && html`<${KSlider} kind=${kind} id=${item.id} path="opacity" label="Mix" min=${0} max=${1} fallback=${1} format=${pct} />`}
+    ${tool === "size" && html`<${TransformSection} kind=${kind} id=${item.id} />`}
+    ${tool === "blend" && html`<${BlendSection} kind=${kind} item=${item} />`}
+    ${tool === "depth" && html`<${DepthSection} kind=${kind} item=${item} />`}
+    ${tool === "cutout" && html`<${CutoutSection} kind=${kind} item=${item} />`}
+    ${tool === "mask" && html`<${MaskSection} kind=${kind} item=${item} />`}
+    ${tool === "timing" && media && html`<${SourceSection} kind=${kind} item=${item} media=${media} />`}
+  </div>`;
 }
 
 // ---------------- entry ----------------
