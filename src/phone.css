@@ -1,0 +1,97 @@
+/* Phone layout (html.phone is set by src/phone.js) */
+.phone body { font-size: 13px; overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }
+.phone .app { gap: 0; padding: 0; position: relative; overflow: hidden; }
+.phone button { min-height: 34px; }
+.phone button.mini { min-height: 28px; padding: 2px 9px; }
+.phone kbd { display: none; }
+.phone input, .phone select, .phone textarea { font-size: 16px; }
+
+.phone header.topbar { grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; padding: 0 8px; }
+.phone .topbar .brand, .phone .topbar .savestat, .phone .topbar .keys-btn { display: none; }
+.phone .topbar .title { max-width: none; }
+.phone .topbar .row { gap: 4px; }
+.phone .menu-list { max-height: 80vh; overflow: auto; min-width: 230px; }
+.phone .menu-list button { min-height: 42px; }
+
+.phone .panel { border-radius: 0; }
+.phone .stage { padding: 4px; }
+.phone .panel.player .phead { display: none; }
+.phone .panel.player { grid-template-rows: minmax(0, 1fr) auto; }
+.phone .player > .transport { grid-template-columns: auto 1fr auto; padding: 2px 8px; }
+.phone .transport .tc { font-size: 12px; white-space: nowrap; }
+.phone .tcenter { justify-content: center; }
+.phone .tright { gap: 0; }
+.phone .tright .pq:not(.ratio), .phone .tright .proxybtn { display: none; }
+.phone .ibtn { min-width: 36px; }
+.phone .overlay { touch-action: none; }
+.phone .knob { width: 20px; height: 20px; }
+.phone .knob.nw { left: -11px; top: -11px; } .phone .knob.se { right: -11px; bottom: -11px; }
+.phone .knob.ne { right: -11px; top: -11px; } .phone .knob.sw { left: -11px; bottom: -11px; }
+.phone .rot { width: 22px; height: 22px; margin-left: -11px; top: -38px; }
+.phone .rot::after { left: 10px; top: 22px; }
+
+.phone .timeline { border-radius: 0; border-top: 1px solid var(--line); }
+.phone .tl-resize { display: none; }
+.phone .timeline { grid-template-rows: auto minmax(0, 1fr); }
+.phone .tl-toolbar { overflow-x: auto; scrollbar-width: none; padding: 2px 6px; }
+.phone .tl-toolbar::-webkit-scrollbar { display: none; }
+.phone .tl-toolbar > * { flex: none; }
+.phone .tl-toolbar .ibtn { font-size: 18px; min-width: 40px; min-height: 40px; }
+.phone .tl-toolbar .zoom { width: 90px; }
+.phone .tl-scroll { touch-action: pan-x pan-y; overscroll-behavior: none; }
+.phone .ruler, .phone .ph-grab, .phone .seg.selected, .phone .seg.selected .handle { touch-action: none; }
+.phone .track-label { width: 46px; padding: 0; justify-content: center; }
+.phone .track-label .th-name span, .phone .track-label .th-btns { display: none; }
+.phone .track-label .th-name { font-size: 0; }
+.phone .track-label .th-name .ico { font-size: 17px; }
+.phone .ph-grab { left: -15px; width: 32px; }
+.phone .seg.selected .handle { width: 22px; }
+.phone .empty { left: 60px; }
+.phone .diamond { width: 26px !important; height: 26px !important; }
+
+.phone .dock { display: flex; overflow-x: auto; scrollbar-width: none; background: var(--bg); border-top: 1px solid var(--line); padding: 2px 4px; }
+.phone .dock::-webkit-scrollbar { display: none; }
+.phone .dock button { flex: 1 0 60px; background: transparent; border: 0; display: grid; justify-items: center; align-content: center; gap: 3px; padding: 6px 4px; font-size: 11px; min-height: 52px; color: var(--text); }
+.phone .dock button .ico { font-size: 20px; }
+.phone .dock button.on { color: var(--accent); }
+.phone .dock button.edit { color: #ffd400; }
+
+.phone .sheet { position: absolute; left: 0; right: 0; bottom: 57px; height: 50%; z-index: 8; background: var(--panel); border-radius: 14px 14px 0 0; box-shadow: 0 -10px 34px rgba(0,0,0,.55);
+  display: grid; grid-template-rows: auto minmax(0, 1fr); animation: sheet-up .2s ease-out; overflow: hidden; }
+@keyframes sheet-up { from { transform: translateY(40%); opacity: .4; } }
+.phone .sheet-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 2px 14px; font-weight: 600; }
+.phone .sheet .panel { min-height: 0; }
+.phone .sheet .panel.left { grid-template-rows: minmax(0, 1fr); }
+.phone .sheet .libtabs { display: none; }
+.phone .libbody { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+.phone .subnav { display: flex; overflow-x: auto; border: 0; padding: 4px 8px; scrollbar-width: none; }
+.phone .subnav::-webkit-scrollbar { display: none; }
+.phone .subnav button { white-space: nowrap; flex: none; }
+.phone .itop { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+.phone .itop::-webkit-scrollbar { display: none; }
+.phone .itop button { padding: 8px 11px; flex: none; }
+.phone .itop-note { display: none; }
+.phone .ibody, .phone .libcontent { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.phone .kslider { min-height: 30px; touch-action: pan-y; }
+.phone .kkf .kf { font-size: 20px; min-width: 26px; }
+.phone .krow { grid-template-columns: 74px minmax(0, 1fr) 74px 58px; }
+.phone .krow.plain { grid-template-columns: minmax(74px, max-content) minmax(0, 1fr) 80px; }
+.phone .madd, .phone .mlayer { opacity: 1; width: 32px; height: 32px; min-height: 0; }
+.phone .mlayer { right: 40px; }
+
+.phone .modal { width: 96vw; max-height: 90vh; overflow: auto; }
+.phone .modal .result { max-height: 38vh; width: 100%; object-fit: contain; }
+.phone .modal.settings { max-height: 92vh; }
+.phone .set-body { flex-direction: column; overflow: auto; }
+.phone .set-nav { flex-direction: row; width: auto; overflow-x: auto; }
+.phone .set-nav button { white-space: nowrap; }
+.phone .set-row { flex-wrap: wrap; }
+.phone .set-ctl { max-width: 100%; }
+.phone .toast { bottom: 90px; max-width: 90vw; }
+.phone .ctxmenu { left: 8px !important; right: 8px; top: auto !important; bottom: 8px; max-height: 64vh; overflow: auto; max-width: none; border-radius: 14px; }
+.phone .ctxmenu button { min-height: 42px; }
+.phone .home { display: block; overflow: auto; }
+.phone .home-side { width: auto; border: 0; }
+.phone .home-path { display: none; }
+.phone .home-big { width: 100%; min-height: 48px; margin-bottom: 8px; }
+.phone .home-grid { grid-template-columns: 1fr 1fr; }

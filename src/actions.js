@@ -114,7 +114,9 @@ export async function importFiles(files, { addToTimeline = false } = {}) {
   for (const file of files) {
     const kind = kindOf(file);
     if (!kind) continue;
-    const url = URL.createObjectURL(file);
+    // Phone: the video is played and read from its place on the phone, a piece at a time.
+    const onPhone = window.cutlineDesktop?.android ? window.cutlineDesktop.pathFor(file) : null;
+    const url = onPhone ? window.cutlineDesktop.fileUrl(onPhone) : URL.createObjectURL(file);
     // An HTML clip (HyperFrames composition): the desktop app opens it to learn its size and length.
     const meta = kind === "html" ? await openHtml({ path: window.cutlineDesktop.pathFor(file) })
       .then((h) => ({ duration: h.duration, w: h.width, h: h.height }), (e) => { toast(String(e?.message || e), 8000); return null; })
@@ -251,6 +253,7 @@ export function addText(preset = {}) {
     style: { ...defaultTextStyle(), ...preset.style },
     anim: { in: { type: "fade", dur: lastDur("textAnim.in", 0.4) }, out: { type: "fade", dur: lastDur("textAnim.out", 0.4) }, ...preset.anim },
     ...(preset.text ? { text: preset.text } : {}),
+    ...(preset.three ? { three: preset.three } : {}),
   }));
   setState({ selection: [{ kind: "text", id }] });
 }

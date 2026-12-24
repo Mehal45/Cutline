@@ -1,0 +1,9 @@
+{
+  "name": "cutline-android-web",
+  "private": true,
+  "type": "module",
+  "description": "Puts the editor and its libraries into the Android app, so it works without internet",
+  "scripts": { "build": "node build.mjs" },
+  "dependencies": { "htm": "3.1.1", "mp4-muxer": "5.2.2", "mp4box": "2.5.0", "react": "19.3.1", "react-dom": "19.3.1" },
+  "devDependencies": { "esbuild": "0.28.2" }
+}

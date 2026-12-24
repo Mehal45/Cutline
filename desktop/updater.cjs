@@ -52,7 +52,7 @@ function setupUpdates({ repo, assets }) {
     if (!latest?.asset) await check();
     const a = latest.asset;
     if (!a) throw new Error("This release has no installer for this computer.");
-    const dest = path.join(os.tmpdir(), `${app.getName()} update`, a.name);
+    const dest = path.join(os.tmpdir(), `${app.getName()} update`, latest.version, a.name);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     if (fs.existsSync(dest) && fs.statSync(dest).size === a.size) return (file = dest); // downloaded before
     const r = await net.fetch(a.url);

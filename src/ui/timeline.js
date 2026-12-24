@@ -1,4 +1,5 @@
 // Multi-track timeline: timeline effects, text, picture-in-picture layers, the main video track and audio tracks.
+import { PHONE, pinch } from "../phone.js";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   useStore, getState, setState, edit, editLive, checkpoint, undo, redo, layoutMain, projectDuration, isSelected, select, findItem,
@@ -25,7 +26,7 @@ import { lastDur } from "../settings.js";
 import { html, fmt, Icon } from "./kit.js";
 
 const additiveKey = (e) => e.shiftKey || e.ctrlKey || e.metaKey;
-const LABEL = 150;
+const LABEL = PHONE ? 46 : 150; // room for the track names
 const LANE_H = { effect: 34, text: 52, overlay: 52, main: 72, audio: 48 };
 const LANE_KEY = { effect: "effects", overlay: "overlays", audio: "audio" };
 
@@ -63,7 +64,7 @@ export function dragGesture(e, onMove, { onClick, undoable = true, onEnd, scroll
     if (scroll.scrollLeft !== bl || scroll.scrollTop !== bt) fire();
   };
   const move = (ev) => {
-    if (!started && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 3) return;
+    if (!started && Math.hypot(ev.clientX - x0, ev.clientY - y0) < (e.pointerType === "touch" ? 7 : 3)) return;
     if (!started) {
       if (undoable) checkpoint();
       started = true;
@@ -72,16 +73,23 @@ export function dragGesture(e, onMove, { onClick, undoable = true, onEnd, scroll
     last = ev;
     fire();
   };
+  // A second finger makes it a pinch: this drag ends where it is.
+  const second = (ev) => { if (ev.pointerType === "touch" && !ev.isPrimary) up({ type: "pointercancel", clientX: ev.clientX, clientY: ev.clientY }); };
   const up = (ev) => {
+    window.removeEventListener("pointerdown", second, true);
     clearInterval(timer);
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", up);
-    if (!started) onClick?.(ev);
+    window.removeEventListener("pointercancel", up);
+    if (ev.type === "pointercancel" && !started) { /* a finger that started scrolling: not a click */ }
+    else if (!started) onClick?.(ev);
     else onEnd?.(ev);
     setState({ guides: null, snapAt: null, trimTip: null });
   };
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", up);
+  window.addEventListener("pointercancel", up);
+  window.addEventListener("pointerdown", second, true);
 }
 
 /** The timeline row under a screen point: { type: "main"|"overlay"|"audio"|"effect"|"text"|"above"|"below", track }. */
@@ -346,6 +354,19 @@ export function Timeline() {
     return (clientX - r.left + scroller.current.scrollLeft - LABEL) / zoom;
   };
 
+  // Two fingers zoom the timeline around the spot between them.
+  useEffect(() => {
+    let z0 = 1, t0 = 0;
+    return pinch(scroller.current, {
+      onStart: (p) => { z0 = getState().zoom; t0 = (p.x - scroller.current.getBoundingClientRect().left + scroller.current.scrollLeft - LABEL) / z0; },
+      onMove: (k, _r, x) => {
+        const z = clampZoom(z0 * k);
+        setState({ zoom: z });
+        requestAnimationFrame(() => { const el = scroller.current; if (el) el.scrollLeft = Math.max(0, LABEL + t0 * z - (x - el.getBoundingClientRect().left)); });
+      },
+    });
+  }, []);
+
   // Ctrl/⌘ + mouse wheel (or a trackpad pinch) zooms; Shift + wheel scrolls sideways.
   useEffect(() => {
     const el = scroller.current;
@@ -423,6 +444,18 @@ export function Timeline() {
   // Rubber-band selection on empty track space; a plain click seeks instead.
   const onTracksPointerDown = (e) => {
     if (e.button !== 0 || e.target.closest(".seg, .diamond")) return;
+    if (e.pointerType === "touch") { // a finger scrolls the timeline; a tap moves the playhead
+      const x0 = e.clientX, y0 = e.clientY;
+      const up = (ev) => {
+        window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", up);
+        if (ev.type === "pointercancel" || Math.hypot(ev.clientX - x0, ev.clientY - y0) > 8) return;
+        select([]);
+        if (getState().playing) pause();
+        seek(timeAt(ev.clientX));
+      };
+      window.addEventListener("pointerup", up); window.addEventListener("pointercancel", up);
+      return;
+    }
     const additive = additiveKey(e);
     const base = additive ? getState().selection : [];
     const ir = inner.current.getBoundingClientRect();
@@ -966,7 +999,7 @@ export function Timeline() {
                   }}>◆</div>`}
             <//>`;
           })}
-          ${segs.length === 0 && html`<div class="empty">Drag clips here from the library, or preview one and press “Add to timeline”</div>`}
+          ${segs.length === 0 && html`<div class="empty">${PHONE ? "Your clips go here" : "Drag clips here from the library, or preview one and press “Add to timeline”"}</div>`}
         </div>
 
         ${audioTracks.map((tr) => html`<div class=${"track lane-audio" + (trackFlags(project, `audio:${tr}`).locked ? " locked" : "") + (trackFlags(project, `audio:${tr}`).hidden ? " hidden" : "")} data-lane="audio" data-track=${tr} key=${"a" + tr}>
@@ -1096,7 +1129,7 @@ function ContextMenu() {
     ${menu.items.map((it, i) => it === "-" ? html`<hr key=${i} />`
       : it.heading ? html`<div key=${i} class="ctx-head">${it.heading}</div>`
       : html`<button key=${i} disabled=${it.disabled} class=${it.on ? "on" : ""} onClick=${() => { setState({ ctxMenu: null }); it.onClick(); }}>
-          ${it.icon && html`<${Icon} n=${it.icon} />`} <span>${it.label}</span></button>`)}
+          ${it.icon && html`<${Icon} n=${it.icon} />`} <span>${PHONE ? String(it.label).replace(/ \((?=[^)]*(?:Ctrl|Shift|Alt|Del))[^)]*\)/, "") : it.label}</span></button>`)}
   </div>`;
 }
 

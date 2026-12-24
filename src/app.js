@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  useStore, getState, setState, edit, editLive, undo, redo, projectDuration, isSelected, select, findItem,
+  useStore, getState, setState, edit, checkpoint, editLive, undo, redo, projectDuration, isSelected, select, findItem,
 } from "./store.js";
 import {
   drawFrame, frameStatus, syncMedia, framesReady, renderLock, activeClips, activeOverlays, itemBounds, hitTest, transformAt, TRANSITIONS,
@@ -36,7 +36,7 @@ import { EFFECT_CATEGORIES } from "./fx.js";
 import { linkWebFonts, loadProjectFonts, loadSystemFonts, loadRecentFonts } from "./ui/fonts.js";
 import { loadTextPresets, addDefaultText } from "./presets.js";
 import {
-  saveProject, openProject, newProject, relink, startAutosave, checkRecovery, restoreRecovery, loadProject, desktop, projectName, openFromDisk, openLastProject,
+  saveProject, openProject, saveQuietly, newProject, relink, startAutosave, checkRecovery, restoreRecovery, loadProject, desktop, projectName, openFromDisk, openLastProject,
 } from "./project-io.js";
 
 const additiveKey = (e) => e.shiftKey || e.ctrlKey || e.metaKey;
@@ -44,6 +44,7 @@ setState({ snap: true, ...(() => { try { return JSON.parse(localStorage.getItem(
   rememberText: (() => { try { return !!localStorage.getItem("cutline.rememberText"); } catch { return false; } })(),
   previewFps: (() => { try { return +localStorage.getItem("cutline.previewFps") || 60; } catch { return 60; } })() });
 
+import { PHONE, sheet, watchSheets, pinch } from "./phone.js";
 const HEADLESS = !!(typeof window !== "undefined" && window.cutlineDesktop?.headless && new URLSearchParams(location.search).has("headless"));
 if (!HEADLESS) startProxies(); // preview proxies only matter in the editor
 loadSettings();
@@ -101,6 +102,7 @@ function startRenderLoop(canvas) {
 }
 
 const download = (blob, name) => {
+  if (desktop?.saveFile) return desktop.saveFile(blob, name).then(() => toast("Saved in your gallery, in the Cutline folder"), (e) => toast(e.message));
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
   a.download = name;
@@ -201,7 +203,7 @@ function Header({ onExport, onShortcuts }) {
     </div>
     <div class="title ell">${name}</div>
     <div class="row">
-      <button class="ibtn" onClick=${onShortcuts} title="Keyboard shortcuts (?)"><${Icon} n="keyboard" /></button>
+      <button class="ibtn keys-btn" onClick=${onShortcuts} title="Keyboard shortcuts (?)"><${Icon} n="keyboard" /></button>
       <button class="ibtn" onClick=${() => setState({ settingsOpen: true })} title="Settings (Ctrl+,)"><${Icon} n="settings" /></button>
       <button class="export-btn" onClick=${onExport} title="Export (Ctrl+E)"><${Icon} n="upload" /> Export</button>
     </div>
@@ -228,7 +230,7 @@ const SUB_NAV = {
   elements: [["mine", "My elements"]],
   shapes: [["basic", "Shapes"], ["arrows", "Arrows"]],
   audio: [["music", "Music & sounds"], ["tts", "Text to speech"], ["mine", "My presets"]],
-  text: [["mine", "My presets"], ["add", "Add text"], ["presets", "Text presets"], ["captions", "Auto captions"]],
+  text: [["mine", "My presets"], ["add", "Add text"], ["three", "3D text"], ["presets", "Text presets"], ["captions", "Auto captions"]],
   effects: EFFECT_CATEGORIES.map((c, i) => [String(i), c]),
   transitions: [["all", "Transitions"]],
   captions: [["auto", "Auto captions"]],
@@ -237,7 +239,7 @@ const SUB_NAV = {
 };
 
 function LeftPanel() {
-  const [tab, setTab] = useState("media");
+  const tab = useStore((s) => s.libTab) || "media", setTab = (libTab) => setState({ libTab });
   const [subs, setSubs] = useState({});
   const sub = subs[tab] ?? SUB_NAV[tab][0][0];
   const strip = useRef();
@@ -283,19 +285,25 @@ function MediaPoster({ m }) {
   }, [key]);
   if (img) return html`<img src=${img} draggable="false" />`;
   if (img === undefined || !m.url) return html`<div class="poster-wait" />`;
-  const grab = (e) => {
-    const v = e.currentTarget;
+  const grab = (e, v = e.currentTarget, tries = 0) => {
+    if (v.readyState < 2) return; // phones report the jump before the picture is there
     try {
       const c = document.createElement("canvas");
       c.width = 192; c.height = Math.max(1, Math.round((192 * v.videoHeight) / Math.max(1, v.videoWidth)));
-      c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+      const g = c.getContext("2d");
+      g.drawImage(v, 0, 0, c.width, c.height);
+      // A phone can say "ready" a moment before the picture can be copied: black then, so look again.
+      if (PHONE && tries < 8 && g.getImageData(0, 0, c.width, c.height).data.every((x, i) => i % 4 === 3 || x < 10)) {
+        if (tries || !v.dataset.grab) { v.dataset.grab = 1; setTimeout(() => v.isConnected && grab(null, v, tries + 1), 200); }
+        return;
+      }
       const url = c.toDataURL("image/jpeg", 0.75);
       posters.set(key, url);
       cacheSet(key, url);
       setImg(url);
     } catch { /* keep the video */ }
   };
-  return html`<video src=${m.url + "#t=0.5"} crossOrigin="anonymous" muted preload="metadata" onSeeked=${grab} onLoadedData=${(e) => e.currentTarget.currentTime >= 0.4 && grab(e)} />`;
+  return html`<video src=${m.url + "#t=0.5"} crossOrigin="anonymous" muted preload=${PHONE ? "auto" : "metadata"} onSeeked=${grab} onLoadedData=${(e) => e.currentTarget.currentTime >= 0.4 && grab(e)} onCanPlay=${(e) => e.currentTarget.currentTime >= 0.4 && grab(e)} />`;
 }
 const posters = new Map(); // key -> data URL (this session)
 
@@ -314,7 +322,7 @@ function MediaTab() {
     <button class="import-btn" onClick=${() => input.current.click()}><${Icon} n="plus" /> Import</button>
     <input ref=${input} type="file" multiple accept="video/*,image/*,audio/*,.html,.htm" hidden
       onChange=${(e) => { importFiles([...e.target.files]); e.target.value = ""; }} />
-    ${!items.length && html`<div class="drop-hint"><${Icon} n="upload" size=${28} /><span>Drag and drop videos, photos and audio here</span></div>`}
+    ${!items.length && html`<div class="drop-hint"><${Icon} n="upload" size=${28} /><span>${PHONE ? "Your videos, photos and audio show up here" : "Drag and drop videos, photos and audio here"}</span></div>`}
     <div class="media-grid">
       ${items.map((m) => html`<div class=${"mcard" + (m.missing ? " missing" : "") + (previewing === m.id ? " active" : "")} key=${m.id}
           title=${m.missing ? "File not found — use Menu › Open again or relink" : `${m.name}\nClick to preview · double-click to add · drag onto the timeline`}
@@ -443,8 +451,8 @@ function Player() {
       <${FullscreenBar} stage=${stage} duration=${duration} />
       ${duration <= 0 && html`<div class="stage-hint">
         <b>The timeline is empty</b>
-        <span>This screen shows your timeline. Click a video in the library on the left to watch it here,
-          then press <b>Add to timeline</b> (or double-click it, or drag it onto the timeline).</span>
+        ${PHONE ? html`<span>Tap <b>Media</b> below, import a video, then press its <b>+</b></span>` : html`<span>This screen shows your timeline. Click a video in the library on the left to watch it here,
+          then press <b>Add to timeline</b> (or double-click it, or drag it onto the timeline).</span>`}
       </div>`}
     </div>
     <div class="transport">
@@ -467,7 +475,7 @@ function Player() {
         </select>
         <${ProxyButton} />
         <button class=${"ibtn" + (useStore((s) => s.axis) ? " on" : "")} onClick=${() => setState({ axis: !getState().axis })} title="Guides and safe area (G)"><${Icon} n="scan" /></button>
-        <select class="pq" title="Canvas ratio" value=${`${width}x${height}`} onChange=${(e) => { const [w, h] = e.target.value.split("x").map(Number); ratio(w, h); }}>
+        <select class="pq ratio" title="Canvas ratio" value=${`${width}x${height}`} onChange=${(e) => { const [w, h] = e.target.value.split("x").map(Number); ratio(w, h); }}>
           ${[["16:9", 1920, 1080], ["9:16", 1080, 1920], ["1:1", 1080, 1080], ["4:5", 1080, 1350], ["4:3", 1440, 1080], ["21:9", 2560, 1080]].map(([l, w, h]) => html`<option value=${`${w}x${h}`}>${l}</option>`)}
           ${![[1920, 1080], [1080, 1920], [1080, 1080], [1080, 1350], [1440, 1080], [2560, 1080]].some(([w, h]) => w === width && h === height) && html`<option value=${`${width}x${height}`}>Ratio</option>`}
         </select>
@@ -631,6 +639,25 @@ function TransformOverlay({ rect }) {
       editLive((p) => setProps(p, kind, item.id, { rotation: rot }, time));
     });
   };
+
+  // Two fingers on the picture size and turn the selected item.
+  useEffect(() => {
+    let sel = null, from = null, before = [];
+    // The first finger may land on something else (a title is small): what was selected before is what gets pinched.
+    const down = (e) => { if (e.isPrimary) before = getState().selection; };
+    ref.current.addEventListener("pointerdown", down, true);
+    return pinch(ref.current, {
+      onStart: () => {
+        if (before.length === 1) select(before);
+        const s = getState();
+        sel = s.selection.length === 1 ? visibleItems(s.project, s.time).find((v) => isSelected(v.kind, v.item.id)) : null;
+        if (!sel) return false;
+        from = transformAt(sel.item, localTime(s.project, sel.kind, sel.item, s.time), sel.kind === "text");
+        checkpoint();
+      },
+      onMove: (k, turn) => editLive((p) => setProps(p, sel.kind, sel.item.id, { scale: Math.max(0.05, Math.min(10, from.scale * k)), rotation: Math.abs(turn) < 4 ? from.rotation : from.rotation + turn }, getState().time)),
+    });
+  }, []);
 
   return html`<div class="overlay" ref=${ref} onPointerDown=${onPointerDown}
       style=${{ left: rect.left, top: rect.top, width: rect.width, height: rect.height }}>
@@ -819,6 +846,7 @@ function ExportDialog({ onClose }) {
   const [blur, setBlur] = useState(() => { try { return +(localStorage.getItem("cutline.motionBlur") ?? 0); } catch { return 0; } });
   const [support, setSupport] = useState(null);
   const abort = useRef(null);
+  useEffect(() => { if (PHONE && url) document.querySelector(".modal .result")?.scrollIntoView({ block: "start", behavior: "smooth" }); }, [url]);
   // Quick review copy: about 960 px on the long side and a small file (HTML layers are drawn at that size too).
   const [draft, setDraft] = useState(false);
   // Only part of the video (e.g. just the stretch that changed).
@@ -867,14 +895,14 @@ function ExportDialog({ onClose }) {
         // Desktop: choose where to save first, then the video is written straight into that file.
         const file = await desktop.exportBegin(name + ".mp4");
         if (!file) { setPhase("idle"); return; }
-        o.sink = { write: (d, p) => desktop.exportWrite(file.id, d, p), close: () => desktop.exportEnd(file.id) };
+        o.sink = { write: (d, p) => desktop.exportWrite(file.id, d, p), close: async () => { file.path = (await desktop.exportEnd(file.id)) || file.path; } };
         try { await exportMp4(rootProject(), step, abort.current.signal, o); }
         catch (err) { await desktop.exportEnd(file.id, true); throw err; }
         setSaved(file.path);
         // A fresh address each time: an earlier export saved over the same file must never be shown instead.
         setUrl(desktop.fileUrl(file.path) + "&v=" + Date.now());
         setPhase(`in ${((performance.now() - started) / 1000).toFixed(1)}s`);
-        checkExport(fileMedia(file.path), made).then(setCheck, (e) => console.warn("check", e));
+        checkExport(fileMedia(file.path), made, desktop.android ? { compare: 6 } : {}).then(setCheck, (e) => console.warn("check", e));
         return;
       }
       const blob = await exportMp4(rootProject(), step, abort.current.signal, o);
@@ -973,9 +1001,10 @@ function ExportDialog({ onClose }) {
     ${url && html`<p class="status">Finished ${phase}</p>
       <video src=${url} controls class="result" />
       ${saved
-        ? html`<p class="muted ell" title=${saved}>Saved to ${saved}</p>
-          <button class="primary wide" onClick=${() => desktop.showInFolder(saved)}><${Icon} n="folder-open" /> Show in folder</button>`
+        ? html`<p class="muted ell" title=${saved}>${desktop.android ? "Saved in your gallery (Movies › Cutline)" : `Saved to ${saved}`}</p>
+          <button class="primary wide" onClick=${() => desktop.showInFolder(saved)}>${desktop.android ? html`<${Icon} n="share-2" /> Share video` : html`<${Icon} n="folder-open" /> Show in folder`}</button>`
         : html`<a class="button primary wide" href=${url} download=${projectName() + ".mp4"}>Save MP4</a>`}`}
+    ${PHONE && saved && !check && html`<p class="muted">Checking the finished file…</p>`}
     ${check && (check.problems.length
       ? html`<p class="error">Checked the finished file: look at ${check.problems.slice(0, 4).map((x) => `${fmt(x.t)} ${x.label.toLowerCase()}`).join(", ")}${check.problems.length > 4 ? ` and ${check.problems.length - 4} more` : ""}</p>
         <button class="wide" onClick=${() => { markProblems(check.problems); onClose(); }}>Mark them on the timeline</button>`
@@ -1034,6 +1063,27 @@ function Toast() {
 }
 
 // ---------------- app + keyboard ----------------
+
+/** Phone: the row of tools along the bottom, and the sheet they open. */
+function PhoneDock() {
+  const open = useStore((s) => s.sheet), tab = useStore((s) => s.libTab) || "media", picked = useStore((s) => s.selection.length);
+  const lib = (k) => (open === "lib" && tab === k ? sheet(null) : setState({ libTab: k, sheet: "lib" }));
+  return html`<nav class="dock">
+    ${picked > 0 && html`<button class=${"edit" + (open === "edit" ? " on" : "")} onClick=${() => sheet(open === "edit" ? null : "edit")}><${Icon} n="sliders-horizontal" /><span>Edit</span></button>`}
+    ${LIB_TABS.map(([k, l, icon]) => html`<button key=${k} class=${open === "lib" && tab === k ? "on" : ""} onClick=${() => lib(k)}><${Icon} n=${icon} /><span>${l}</span></button>`)}
+    <button class=${open === "edit" && !picked ? "on" : ""} onClick=${() => { setState({ selection: [], sheet: null }); setState({ sheet: "project" }); }}><${Icon} n="ratio" /><span>Canvas</span></button>
+  </nav>`;
+}
+function PhoneSheet() {
+  const open = useStore((s) => s.sheet), tab = useStore((s) => s.libTab) || "media";
+  useEffect(() => watchSheets(), []);
+  if (!open) return null;
+  return html`<div class="sheet">
+    <div class="sheet-head"><span>${open === "lib" ? LIB_TABS.find(([k]) => k === tab)?.[1] : open === "project" ? "Canvas" : "Edit"}</span>
+      <button class="ibtn" title="Close" onClick=${() => sheet(null)}><${Icon} n="chevron-down" size=${22} /></button></div>
+    ${open === "lib" ? html`<${LeftPanel} />` : html`<${Inspector} />`}
+  </div>`;
+}
 
 function useShortcuts(openShortcuts, openExport) {
   useEffect(() => {
@@ -1161,6 +1211,29 @@ function App() {
     return () => window.removeEventListener("wheel", noPageZoom);
   }, []);
   const cols = useColumns();
+  const settingsOpen = useStore((s) => s.settingsOpen);
+  // The phone's Back button closes what's on top first (see src/android.js).
+  useEffect(() => { window.__cutlineBack = () => {
+    if (dialog) setDialog(null);
+    else if (getState().settingsOpen) setState({ settingsOpen: false });
+    else if (getState().ctxMenu) setState({ ctxMenu: null });
+    else if (getState().sheet) sheet(null);
+    else if (getState().selection.length) select([]);
+    else if (desktop && !getState().home) { saveQuietly(); setState({ home: true }); }
+    else return false;
+    return true;
+  }; }, [dialog]);
+  if (PHONE) return html`<div class="app" style=${{ gridTemplateRows: home ? "46px auto minmax(0, 1fr)" : "46px auto minmax(0, 1fr) 36% auto" }}>
+    <${Header} onExport=${() => setDialog("export")} onShortcuts=${() => setDialog("shortcuts")} />
+    <div class="notices"><${RecoveryBar} />${!home && html`<${RelinkBar} />`}</div>
+    ${home ? html`<${Home} />` : html`<${Player} /><${Timeline} /><${PhoneDock} /><${PhoneSheet} />`}
+    <${Toast} />
+    <input id="import-any" type="file" multiple accept="video/*,image/*,audio/*" hidden
+      onChange=${(e) => { importFiles([...e.target.files]); e.target.value = ""; }} />
+    ${dialog === "export" && html`<${ExportDialog} onClose=${() => setDialog(null)} />`}
+    ${dialog === "shortcuts" && html`<${ShortcutsDialog} onClose=${() => setDialog(null)} />`}
+    ${settingsOpen && html`<${SettingsDialog} onClose=${() => setState({ settingsOpen: false })} />`}
+  </div>`;
   return html`<div class="app" style=${{ gridTemplateRows: home ? "38px auto minmax(0, 1fr)" : `38px auto minmax(0, 1fr) ${timelineH}px` }}>
     <${Header} onExport=${() => setDialog("export")} onShortcuts=${() => setDialog("shortcuts")} />
     <div class="notices"><${UpdateBar} /><${RecoveryBar} />${!home && html`<${RelinkBar} />`}</div>
@@ -1179,7 +1252,7 @@ function App() {
     ${dialog === "captions" && html`<${CaptionsDialog} onClose=${() => setDialog(null)} />`}
     ${dialog === "export" && html`<${ExportDialog} onClose=${() => setDialog(null)} />`}
     ${dialog === "shortcuts" && html`<${ShortcutsDialog} onClose=${() => setDialog(null)} />`}
-    ${useStore((s) => s.settingsOpen) && html`<${SettingsDialog} onClose=${() => setState({ settingsOpen: false })} />`}
+    ${settingsOpen && html`<${SettingsDialog} onClose=${() => setState({ settingsOpen: false })} />`}
   </div>`;
 }
 

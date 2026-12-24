@@ -47,12 +47,12 @@ export function SettingsDialog({ onClose }) {
       <div class="row between"><h3><${Icon} n="settings" /> Settings</h3><button onClick=${onClose}>✕</button></div>
       <div class="set-body">
         <nav class="set-nav">
-          ${SECTIONS.map(([k, label, icon]) => html`<button key=${k} class=${sec === k ? "on" : ""} onClick=${() => setSec(k)}><${Icon} n=${icon} /> ${label}</button>`)}
+          ${SECTIONS.filter(([k]) => !desktop?.android || (k !== "performance" && k !== "updates")).map(([k, label, icon]) => html`<button key=${k} class=${sec === k ? "on" : ""} onClick=${() => setSec(k)}><${Icon} n=${icon} /> ${label}</button>`)}
         </nav>
         <div class="set-page">
           ${sec === "projects" && html`
-            <${Row} label="Save new projects in" hint="Untitled projects are saved here when you close Cutline, and Save asks here first.">
-              <${Folder} k="projectsDir" empty="Documents › Cutline Projects" /><//>
+            ${!desktop?.android && html`<${Row} label="Save new projects in" hint="Untitled projects are saved here when you close Cutline, and Save asks here first.">
+              <${Folder} k="projectsDir" empty="Documents › Cutline Projects" /><//>`}
             <${Row} label="Autosave" hint="Projects that have a file are saved quietly this often (and always when you close Cutline).">
               <${Select} k="autosaveSec" num options=${[[10, "Every 10 seconds"], [20, "Every 20 seconds"], [60, "Every minute"], [300, "Every 5 minutes"], [0, "Only when closing"]]} /><//>
             <${Row} label="When Cutline opens">
@@ -64,8 +64,8 @@ export function SettingsDialog({ onClose }) {
             <${Row} label="Default quality"><${Select} k="exportQuality" options=${[["max", "Maximum"], ["high", "High"], ["standard", "Standard"], ["small", "Small file"], ["custom", "Custom bitrate"]]} /><//>
             <${Row} label="Encoder" hint="Hardware uses your graphics card (fast). Software uses the processor (slower, works everywhere). Auto tries hardware and falls back to software if it fails.">
               <${Select} k="encoder" options=${[["auto", "Auto (recommended)"], ["hardware", "Hardware (GPU)"], ["software", "Software (CPU)"]]} /><//>
-            <${Row} label="Save exported videos in" hint="Where Save MP4 / PNG / WAV put the file.">
-              <${Folder} k="exportDir" empty="Ask every time (starts in Downloads)" /><//>
+            ${!desktop?.android && html`<${Row} label="Save exported videos in" hint="Where Save MP4 / PNG / WAV put the file.">
+              <${Folder} k="exportDir" empty="Ask every time (starts in Downloads)" /><//>`}
             ${settings().exportDir && html`<${Row} label=""><${Check} k="askExportPath" label="Still ask for the name and place each time" /><//>`}`}
           ${sec === "preview" && html`
             <${Row} label="Preview quality" hint="Lower is smoother on slower computers. Export is always full quality.">

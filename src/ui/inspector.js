@@ -1,4 +1,5 @@
 // Right-hand inspector: properties of whatever is selected.
+import { PHONE } from "../phone.js";
 import React, { useState, useRef, useEffect } from "react";
 import { useStore, usePanelTime, edit, editLive, checkpoint, findItem, getState, setState, projectDuration } from "../store.js";
 import { clipSpeed, clipTransform, BLEND_MODES, ANIMATIONS, TRANSITIONS, itemBounds } from "../engine.js";
@@ -16,6 +17,7 @@ import { saveElement } from "../elements.js";
 import { html, itemStart, Field, Section, KSlider, Slider, CurveEditor, Icon, db, dbDown, secs, NumInput } from "./kit.js";
 import { FONTS, loadFont, familyCss, canListSystemFonts, loadSystemFonts, rememberFont, fontName } from "./fonts.js";
 import { SpeedCurveEditor } from "./speedcurve.js";
+import { MATERIALS, ANIMATORS, LOOPS, THREE_DEFAULT } from "../text3d.js";
 import { hasCurve } from "../speed.js";
 import { setDefaultEase, defaultEase, propAt, hasKeys, keyAt } from "../keyframes.js";
 import { saveTextPreset, saveAdjustPreset, saveAudioPreset, presetsOf, applyAudioPreset, applyAdjustPreset, saveClipLookPreset } from "../presets.js";
@@ -516,6 +518,7 @@ function AnimateSection({ kind, item, textOnly, onAnim, note }) {
       ${note}
       <${AnimFields} textOnly=${textOnly} anim=${item.anim} onChange=${onAnim || ((k, v) => set((s) => Object.assign(s.anim[k], v)))} />
     <//>
+    <${MotionSection} kind=${kind} item=${item} />
     <${Section} title="Keyframe curves">
       <p class="muted">Press ◆ next to any slider to add a keyframe at the playhead. Move the playhead, change the value, and it animates between them.</p>
       <${SmoothControls} kind=${kind} item=${item} />
@@ -596,7 +599,7 @@ function TextSoundSection({ t }) {
       </select>
       ${snd && html`<button class="ibtn" title="Listen" onClick=${preview}><${Icon} n="play" /></button>`}
     </div>
-    ${!snd && html`<p class="muted">Tip: you can also drag a sound from the library onto a text on the timeline, or right-click a text › Add sound.</p>`}
+    ${!snd && html`<p class="muted">Tip: you can also drag a sound from the library onto a text on the timeline, or ${PHONE ? "press and hold" : "right-click"} a text › Add sound.</p>`}
     ${snd && html`
       <div class="seg-ctl">
         ${[["anim", "After animation"], ["start", "When it appears"], ["custom", "Custom delay"]].map(([k, l]) => html`<button key=${k}
@@ -793,7 +796,7 @@ function TextInspectorBody({ t }) {
       Apply changes to all ${captionCount} captions</label>
     <button class="mini" onClick=${selectAllCaptions} title="Select every caption on the timeline">Select all</button>
   </div>`;
-  return html`<${Shell} tabs=${[["text", t.caption ? "Caption" : "Text"], ["style", "Style"], ["animate", "Animation"]]} tab=${tab} setTab=${setTab}>
+  return html`<${Shell} tabs=${[["text", t.caption ? "Caption" : "Text"], ["style", "Style"], ["three", "3D"], ["animate", "Animation"]]} tab=${tab} setTab=${setTab}>
     ${linkBox}
     <${SettingsCopyBar} />
     <${SavePreset} t=${t} />
@@ -813,10 +816,87 @@ function TextInspectorBody({ t }) {
     ${tab === "style" && html`
       <${TextLookFields} st=${st} setSt=${setSt} />
       ${t.caption && html`<button class="wide" onClick=${applyAll} title="Copies this caption's whole style, position and animation to every caption">Copy this whole look to all captions</button>`}`}
+    ${tab === "three" && html`<${Text3DSection} t=${t} />`}
     ${tab === "animate" && html`<${AnimateSection} kind="text" item=${t} textOnly
       onAnim=${allCaptions ? setAnimOn(new Set(getState().project.texts.filter((x) => x.caption).map((x) => x.id))) : undefined}
       note=${allCaptions && html`<p class="muted">Changes apply to all ${captionCount} captions.</p>`} />`}
     <button class="danger wide" onClick=${deleteSelection}><${Icon} n="trash-2" /> Delete</button>
+  <//>`;
+}
+
+const AE_ORDER = [["forward", "First to last"], ["backward", "Last to first"], ["center", "From the middle"], ["random", "Random"]];
+
+/** 3D letters: depth, bevel, material, light, turning, and per-letter animators. */
+function Text3DSection({ t }) {
+  const set = liveSet("text", t.id);
+  const three = t.three;
+  const on = !!three?.on;
+  const put = (k, v, live) => set((x) => (x.three[k] = v), live);
+  const secs2 = (v) => `${v.toFixed(2)}s`;
+  const anim = (k, title) => {
+    const a = three[k];
+    const upd = (patch, live) => set((x) => (x.three[k] = { ...x.three[k], ...patch }), live);
+    return html`<${Section} title=${title}>
+      <${Field} label="Letters"><select value=${a.type} onChange=${(e) => upd({ type: e.target.value })}>${Object.entries(ANIMATORS).map(([v, d]) => html`<option key=${v} value=${v}>${d.label}</option>`)}</select><//>
+      ${a.type !== "none" && html`<div>
+        <div class="grid2">
+          <${Field} label="One by one"><select value=${a.by} onChange=${(e) => upd({ by: e.target.value })}><option value="letter">Letter</option><option value="word">Word</option><option value="line">Line</option></select><//>
+          <${Field} label="Order"><select value=${a.order} onChange=${(e) => upd({ order: e.target.value })}>${AE_ORDER.map(([v, l]) => html`<option key=${v} value=${v}>${l}</option>`)}</select><//>
+        </div>
+        <${Slider} label="Time each" value=${a.dur} min=${0.1} max=${3} step=${0.05} format=${secs2} onChange=${(v, live) => upd({ dur: v }, live)} />
+        <${Slider} label="Delay between" value=${a.stagger} min=${0} max=${0.5} step=${0.01} format=${secs2} onChange=${(v, live) => upd({ stagger: v }, live)} />
+      </div>`}
+    <//>`;
+  };
+  return html`<div class="text3d">
+    <label class="check"><input type="checkbox" checked=${on} onChange=${(e) => set((x) => (x.three = { ...structuredClone(THREE_DEFAULT), ...x.three, on: e.target.checked }))} /> 3D letters</label>
+    ${!on && html`<p class="muted">Turn this on to give the text real depth, light and materials, and to move its letters one by one.</p>`}
+    ${on && html`<div>
+      <${Section} title="Shape & material">
+        <${Field} label="Material"><select value=${three.material} onChange=${(e) => put("material", e.target.value)}>${Object.entries(MATERIALS).map(([v, m]) => html`<option key=${v} value=${v}>${m.label}</option>`)}</select><//>
+        ${MATERIALS[three.material]?.tint && html`<label class="check"><input type="checkbox" checked=${!!three.ownColor} onChange=${(e) => put("ownColor", e.target.checked)} /> Tint it with the text's own colour</label>`}
+        <${KSlider} kind="text" id=${t.id} path="three.depth" label="Depth" min=${0.01} max=${2} fallback=${0.28} format=${pct} />
+        <${Slider} label="Bevel" value=${three.bevel} min=${0} max=${0.12} step=${0.005} format=${(v) => `${Math.round(v * 1000)}`} onChange=${(v, live) => put("bevel", v, live)} />
+        <div class="grid2">
+          <${Field} label="Front colour"><input type="color" value=${/^#[0-9a-f]{6}/i.test(t.style.color) ? t.style.color.slice(0, 7) : "#ffffff"} onInput=${(e) => set((x) => (x.style.color = e.target.value))} /><//>
+          <${Field} label="Side colour"><input type="color" value=${three.side || "#555555"} onInput=${(e) => put("side", e.target.value)} /><//>
+        </div>
+        ${three.side && html`<button class="mini" onClick=${() => put("side", "")}>Automatic side colour</button>`}
+      <//>
+      <${Section} title="Turn in 3D">
+        <${KSlider} kind="text" id=${t.id} path="three.ry" label="Left / right" min=${-180} max=${180} step=${1} fallback=${0} format=${deg} />
+        <${KSlider} kind="text" id=${t.id} path="three.rx" label="Up / down" min=${-180} max=${180} step=${1} fallback=${0} format=${deg} />
+        <${KSlider} kind="text" id=${t.id} path="three.rz" label="Roll" min=${-180} max=${180} step=${1} fallback=${0} format=${deg} />
+        <${Slider} label="Perspective" value=${three.persp ?? 1} min=${0.2} max=${3} step=${0.05} format=${pct} onChange=${(v, live) => put("persp", v, live)} />
+      <//>
+      <${Section} title="Light & glow">
+        <${KSlider} kind="text" id=${t.id} path="three.light" label="Light from" min=${-90} max=${90} step=${1} fallback=${-35} format=${deg} />
+        <${KSlider} kind="text" id=${t.id} path="three.glow" label="Glow" min=${0} max=${2} fallback=${0} format=${pct} />
+        <${Field} label="Glow colour"><input type="color" value=${three.glowColor || "#ffffff"} onInput=${(e) => put("glowColor", e.target.value)} /><//>
+      <//>
+      ${anim("in", "Letters come in")}
+      ${anim("out", "Letters go out")}
+      <${Section} title="Keep moving">
+        <${Field} label="Motion"><select value=${three.loop.type} onChange=${(e) => put("loop", { ...three.loop, type: e.target.value })}>${Object.entries(LOOPS).map(([v, d]) => html`<option key=${v} value=${v}>${d.label}</option>`)}</select><//>
+        ${three.loop.type !== "none" && html`<div>
+          <${Slider} label="Amount" value=${three.loop.amount} min=${0} max=${3} step=${0.05} format=${pct} onChange=${(v, live) => put("loop", { ...three.loop, amount: v }, live)} />
+          <${Slider} label="Speed" value=${three.loop.speed} min=${0.1} max=${4} step=${0.05} format=${pct} onChange=${(v, live) => put("loop", { ...three.loop, speed: v }, live)} />
+        </div>`}
+      <//>
+    </div>`}
+  </div>`;
+}
+
+/** Motion blur and wiggle, for clips, layers and texts. */
+function MotionSection({ kind, item }) {
+  const set = liveSet(kind, item.id);
+  const w = item.wiggle || { amount: 0, rot: 0, speed: 2 };
+  const wig = (k, v, live) => set((x) => { x.wiggle = { amount: 0, rot: 0, speed: 2, ...x.wiggle, [k]: v }; if (!x.wiggle.amount && !x.wiggle.rot) delete x.wiggle; }, live);
+  return html`<${Section} title="Motion blur & wiggle">
+    <${Slider} label="Motion blur" value=${item.motionBlur || 0} min=${0} max=${2} step=${0.05} format=${pct} onChange=${(v, live) => set((x) => { if (v > 0) x.motionBlur = v; else delete x.motionBlur; }, live)} />
+    <${Slider} label="Wiggle" value=${w.amount || 0} min=${0} max=${200} step=${1} format=${(v) => `${Math.round(v)}px`} onChange=${(v, live) => wig("amount", v, live)} />
+    <${Slider} label="Wiggle turn" value=${w.rot || 0} min=${0} max=${45} step=${0.5} format=${deg} onChange=${(v, live) => wig("rot", v, live)} />
+    ${item.wiggle && html`<${Slider} label="Wiggle speed" value=${w.speed ?? 2} min=${0.2} max=${12} step=${0.1} format=${(v) => `${v.toFixed(1)}×`} onChange=${(v, live) => wig("speed", v, live)} />`}
   <//>`;
 }
 

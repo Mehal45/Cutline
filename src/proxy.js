@@ -45,6 +45,7 @@ function queue() {
   const p = getState().project;
   const used = new Set([...p.main, ...(p.overlays || [])].map((x) => x.mediaId));
   return Object.values(p.media)
+    .filter((m) => !(desktop?.android && Math.min(m.w, m.h) <= 1080)) // phones play their own videos smoothly up to 1080p
     .filter((m) => m.kind === "video" && !m.missing && !m.noPicture && !ready.has(m.id) && !failed.has(m.id) && m.w && m.h)
     .sort((a, b) => (used.has(b.id) ? 1 : 0) - (used.has(a.id) ? 1 : 0));
 }

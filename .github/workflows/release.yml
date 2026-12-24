@@ -52,13 +52,14 @@ jobs:
 
           ## Download
 
-          | Your computer | File |
+          | Your device | Click to download |
           |---|---|
-          | **Windows 10 / 11** | `Cutline-Setup-….exe` |
-          | **Mac** (Apple silicon and Intel) | `Cutline-…-mac.dmg` |
+          | **Windows 10 / 11** | [**Cutline-Setup-Windows.exe**](https://github.com/Mehal45/Cutline/releases/latest/download/Cutline-Setup-Windows.exe) |
+          | **Mac** (Apple silicon and Intel) | [**Cutline-Mac.dmg**](https://github.com/Mehal45/Cutline/releases/latest/download/Cutline-Mac.dmg) |
+          | **Android 10 or newer** | [**Cutline-Android.apk**](https://github.com/Mehal45/Cutline/releases/latest/download/Cutline-Android.apk) |
 
           Already have Cutline? It updates itself: Menu › Settings › Updates (Windows).
-          Installation steps are in the [README](https://github.com/Mehal45/Cutline#install).
+          Simple steps to install it: [How to install](https://github.com/Mehal45/Cutline#how-to-install).
           EOF
       - uses: actions/download-artifact@v8
         with:

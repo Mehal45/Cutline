@@ -118,7 +118,7 @@ async function pickAudioCodec(sampleRate, numberOfChannels) {
 
 /** Video codecs offered in the export dialog, best-compatibility first. */
 export const VIDEO_CODECS = {
-  avc: { label: "H.264 (plays everywhere)", strings: ["avc1.640034", "avc1.640033", "avc1.640028", "avc1.4d0028", "avc1.42001f"] },
+  avc: { label: "H.264 (plays everywhere)", strings: ["avc1.640034", "avc1.640033", "avc1.640028", "avc1.4d0028", "avc1.42e034", "avc1.42e028", "avc1.42001f"] },
   hevc: { label: "HEVC / H.265 (smaller files)", strings: ["hvc1.1.6.L153.B0", "hvc1.1.6.L150.B0", "hvc1.1.6.L123.B0", "hev1.1.6.L123.B0"] },
   av1: { label: "AV1 (smallest, newer devices)", strings: ["av01.0.12M.08", "av01.0.08M.08", "av01.0.05M.08", "av01.0.04M.08"] },
   vp9: { label: "VP9", strings: ["vp09.00.50.08", "vp09.00.41.08", "vp09.00.40.08", "vp09.00.31.08"] },

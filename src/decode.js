@@ -218,6 +218,27 @@ function codecDescription(trak) {
 }
 
 /** Forward-only frame reader for one segment, starting near `startTime` (seconds). */
+/**
+ * Phones: a decoded picture is only on loan (the decoder has a handful of them and may show a newer or older one by the
+ * time it's drawn), so each one is copied the moment it comes out. The clip's last ones are also looked at right away:
+ * once the decoder is told the clip is over, it throws away every picture that wasn't really drawn yet.
+ */
+let copyTo = null, tiny = null;
+function ownCopy(frame, last) {
+  if (!window.cutlineDesktop?.android) return frame;
+  if (last) {
+    tiny ??= new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
+    tiny.drawImage(frame, 0, 0, 1, 1);
+    tiny.getImageData(0, 0, 1, 1);
+  }
+  const w = frame.displayWidth, h = frame.displayHeight;
+  if (copyTo?.canvas.width !== w || copyTo.canvas.height !== h) copyTo = new OffscreenCanvas(w, h).getContext("2d", { alpha: false });
+  copyTo.drawImage(frame, 0, 0, w, h);
+  const mine = new VideoFrame(copyTo.canvas, { timestamp: frame.timestamp, duration: frame.duration ?? undefined });
+  frame.close();
+  return mine;
+}
+
 export class SegmentDecoder {
   constructor(demuxed, startTime) {
     this.demuxed = demuxed;
@@ -228,8 +249,9 @@ export class SegmentDecoder {
     this.flushing = null;
     this.waiters = [];
     this.error = null;
+    const tail = this.samples.slice(-24).reduce((t, s) => Math.min(t, s.ts), Infinity) - 1;
     this.decoder = new VideoDecoder({
-      output: (frame) => { this.queue.push(frame); this.wake(); },
+      output: (frame) => { this.queue.push(ownCopy(frame, frame.timestamp >= tail)); this.wake(); },
       error: (e) => { this.error = e; this.wake(); },
     });
     this.decoder.configure(demuxed.config);

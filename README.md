@@ -1,6 +1,53 @@
 # Cutline
 
-A free, open-source CapCut-style video editor for Windows and Mac. No account, no watermark, no upload: everything runs on your computer.
+A free, open-source CapCut-style video editor for Windows, Mac and Android. No account, no watermark, no upload: everything runs on your own device.
+
+## Download
+
+**Click the button for your device. The download starts by itself.**
+
+<p>
+  <a href="https://github.com/Mehal45/Cutline/releases/latest/download/Cutline-Setup-Windows.exe"><img src="docs/download-windows.svg" alt="Download for Windows" width="264"></a>
+  <a href="https://github.com/Mehal45/Cutline/releases/latest/download/Cutline-Mac.dmg"><img src="docs/download-mac.svg" alt="Download for Mac" width="264"></a>
+  <a href="https://github.com/Mehal45/Cutline/releases/latest/download/Cutline-Android.apk"><img src="docs/download-android.svg" alt="Download for Android" width="264"></a>
+</p>
+
+You don't need a GitHub account, and you don't need the green **Code** button: that one is for programmers.
+
+## How to install
+
+### Windows
+
+1. Click **[Download for Windows](https://github.com/Mehal45/Cutline/releases/latest/download/Cutline-Setup-Windows.exe)** and wait for the download to finish.
+2. Open the file **`Cutline-Setup-Windows.exe`** from your **Downloads** folder.
+3. If a blue box says *"Windows protected your PC"*, click **More info**, then **Run anyway**. Windows shows this because the app isn't code-signed yet (signing costs money).
+4. Click **Next** until it finishes. Cutline is now on your desktop and in the Start menu.
+
+To remove it: **Settings → Apps → Installed apps → Cutline → Uninstall**.
+
+### Mac
+
+1. Click **[Download for Mac](https://github.com/Mehal45/Cutline/releases/latest/download/Cutline-Mac.dmg)** and wait for the download to finish.
+2. Open the file **`Cutline-Mac.dmg`** from your **Downloads** folder and drag **Cutline** into **Applications**.
+3. Open Cutline. The first time, macOS blocks it because it isn't notarized by Apple. Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to the Cutline message.
+   - Or run this once in Terminal: `xattr -dr com.apple.quarantine /Applications/Cutline.app`
+
+### Android
+
+1. Open this page on your phone and tap **[Download for Android](https://github.com/Mehal45/Cutline/releases/latest/download/Cutline-Android.apk)**. If the browser warns about the file type, tap **Download anyway**.
+2. Open the file **`Cutline-Android.apk`** from your notifications or your **Downloads** folder.
+3. Android asks whether your browser may install apps, because Cutline isn't from the Play Store. Tap **Settings**, turn on **Allow from this source**, and go back.
+4. Tap **Install**, then **Open**.
+
+Finished videos are in your gallery, in **Movies › Cutline**. Pinch to zoom the timeline, and press and hold a clip for its menu. To update later, download the new file the same way and install it over the old one; your projects stay.
+
+### Good to know
+
+- **Internet:** on a computer, Cutline needs a connection to start, because a few editor libraries load online. The Android app starts without it. The caption model downloads once, the first time you use Auto captions.
+- **Your videos never leave your device.** Editing, captions and export all run locally.
+- **Updates:** Cutline checks for a new version when it opens and shows a bar when one is out. On Windows, click **Update now**, then **Restart & update**: it saves your project, installs the new version and opens again. On a Mac the button downloads the new `.dmg`. Check by hand or turn the automatic check off in **Menu › Settings › Updates**. (Versions before 1.23 can't update themselves: install 1.23 once from the release page.)
+
+## What it can do
 
 - **Multi-track:** a main video track plus picture-in-picture layers, audio tracks (music, voice-overs) and timeline effects
 - **Keyframes** for position, scale, rotation, opacity, volume, colour, effect strength and masks, with a curve editor
@@ -9,6 +56,8 @@ A free, open-source CapCut-style video editor for Windows and Mac. No account, n
 - **Auto-captions** (Whisper) and **text-to-speech** with 16 natural voices (Kokoro), both on-device
 - **Voice cleanup** (reduce noise, enhance voice, level loudness) and **13 voice effects** (chipmunk, robot, telephone…)
 - **My presets:** save a text's whole look (font, size, colour, shadow, position, animation, length) and add it again in one click (or make it the default for **T** / Add text); save adjustment layers and audio settings (volume, fades, cleanup, voice effect) the same way
+- **3D text:** real depth, bevel and light, in gold, chrome, brushed metal, plastic, matte, neon or flat colour. Turn it in 3D with keyframes, bring its letters in one by one (flip, fly in, drop and bounce, tumble, assemble…) and keep it moving (sway, spin, float, wave…). 8 ready looks in Text › 3D text
+- **Motion blur and wiggle** on clips, layers and texts, like in After Effects
 - **Edit many clips at once:** select several clips and the inspector shows Audio (volume, ±dB that keeps their balance, mute, fades, cleanup, voice effect), Adjust (filter, colour, effects) and Speed for all of them; audio and adjustment presets apply to every selected clip in one click
 - **Media kits** (desktop app): save the music, sound effects and clips you use in every video and add them all to the library with one click
 - **Text boxes:** titles stay on one straight line (Enter starts a new one); drag the side handles in the preview to set a text box width it wraps to, and the corners to resize
@@ -47,32 +96,7 @@ A free, open-source CapCut-style video editor for Windows and Mac. No account, n
 - **Export** H.264, HEVC, AV1 or VP9 MP4 up to 4K 120 fps at any bitrate (e.g. 40,000 kbps), plus WAV audio and PNG stills
 - **Projects** save and open as `.cutline` files. The desktop app saves by itself: every 20 seconds, when you switch projects and when you close it (new projects go to Documents › Cutline Projects), and work from a crash comes back automatically. It opens on a Home screen of recent projects
 
-## Install
-
-Cutline installs like any other app. You don't need Node.js or a particular browser, because it brings its own video engine.
-
-### Windows 10 / 11
-
-1. Go to **[Releases](https://github.com/Mehal45/Cutline/releases/latest)** and download **`Cutline-Setup-….exe`**.
-2. Open it. If Windows shows *"Windows protected your PC"*, click **More info → Run anyway**. This appears because the app isn't code-signed yet (signing costs money), not because something is wrong.
-3. Click **Next** through the installer. It adds Cutline to the Start menu and the desktop.
-
-To uninstall, go to **Settings → Apps → Installed apps → Cutline → Uninstall**.
-
-### Mac (Apple silicon and Intel)
-
-1. Go to **[Releases](https://github.com/Mehal45/Cutline/releases/latest)** and download **`Cutline-…-mac.dmg`**.
-2. Open it and drag **Cutline** into **Applications**.
-3. The first time, macOS blocks it because it isn't notarized by Apple. Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to the Cutline message.
-   - Or run this once in Terminal: `xattr -dr com.apple.quarantine /Applications/Cutline.app`
-
-### Good to know
-
-- **Internet:** Cutline needs a connection to start, because a few editor libraries load online. The caption model downloads once, the first time you use Auto captions.
-- **Your videos never leave your computer.** Editing, captions and export all run locally.
-- **Updates:** Cutline checks for a new version when it opens and shows a bar when one is out. On Windows, click **Update now**, then **Restart & update**: it saves your project, installs the new version and opens again. On a Mac the button downloads the new `.dmg`. Check by hand or turn the automatic check off in **Menu › Settings › Updates**. (Versions before 1.23 can't update themselves: install 1.23 once from the release page.)
-
-### Run from source (developers)
+## Run from source (developers)
 
 You need [Node.js](https://nodejs.org) 18 or newer.
 
@@ -86,7 +110,7 @@ npm run dist:win     # build the Windows installer into dist/
 npm run dist:mac     # build the Mac .dmg (run this on a Mac)
 ```
 
-**Releases:** pushing a tag like `v1.0.1` makes GitHub Actions build both installers and publish a release.
+**Releases:** pushing a tag like `v1.0.1` makes GitHub Actions build the Windows and Mac installers and publish a release. The signed Android app is added to it by hand as `Cutline-Android.apk`. Keep the file names the same in every release: the download buttons above and the app's own updates depend on them.
 
 ## Use
 
@@ -174,6 +198,8 @@ Project fields added in 1.25: `tiltX` / `tiltY` / `perspective` (3D tilt, keyfra
 | `src/store.js` | Project model (seconds): main track, texts, layers, audio, timeline effects; undo/redo snapshots |
 | `src/keyframes.js` | Keyframe values, easing curves (Bézier), splitting |
 | `src/fx.js` | GPU colour grading, filters, chroma key and the effect catalogue (WebGL2) |
+| `src/text3d.js` | 3D text: letters as bevelled 3D shapes, materials, light, per-letter motion (WebGL2) |
+| `src/phone.js`, `src/phone.css` | Phone layout and touch |
 | `src/audiofx.js`, `src/voice-worklet.js` | Volume, fades, voice cleanup and voice effects (Web Audio + AudioWorklet), shared by preview and export |
 | `src/segment.js` | Background removal for people (MediaPipe selfie segmenter) |
 | `src/tts.js`, `src/tts-worker.js` | Text-to-speech (Kokoro-82M via kokoro-js) |
@@ -187,6 +213,7 @@ Project fields added in 1.25: `tiltX` / `tiltY` / `perspective` (3D tilt, keyfra
 | `src/app.js` | UI (React + htm): panels, preview transform overlay, timeline, shortcuts |
 | `desktop/main.cjs`, `desktop/preload.cjs` | Desktop app (Electron): serves the editor and local media files, file dialogs, autosave |
 | `desktop/updater.cjs`, `src/ui/updates.js` | In-app updates from GitHub Releases |
+| `android/` | Android app. Build: `npm install && npm run build` in `android/web`, then `gradle assembleDebug` in `android` |
 | `server.mjs` | Run in a normal browser instead (`npm run web`) |
 | `.github/workflows/release.yml` | Builds the Windows and Mac installers on each version tag |
 

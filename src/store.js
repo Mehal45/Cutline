@@ -44,6 +44,9 @@ const future = [];
 
 export const getState = () => state;
 
+/** Calls fn after every change; returns a function that stops it. */
+export const subscribe = (fn) => (listeners.add(fn), () => listeners.delete(fn));
+
 export function setState(patch) {
   state = { ...state, ...(typeof patch === "function" ? patch(state) : patch) };
   listeners.forEach((l) => l());

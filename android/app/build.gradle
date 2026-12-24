@@ -1,0 +1,33 @@
+plugins { id "com.android.application" }
+
+def web = new groovy.json.JsonSlurper().parse(file("../../package.json"))
+def (major, minor, patch) = web.version.tokenize(".")*.toInteger()
+
+// The signing key lives outside the project: CUTLINE_KEY points at a .properties file with
+// storeFile, storePassword, keyAlias and keyPassword. Without it only debug builds are possible.
+def keyFile = System.getenv("CUTLINE_KEY")
+def key = new Properties()
+if (keyFile) file(keyFile).withReader("UTF-8") { key.load(it) }
+
+android {
+    namespace "io.github.mehal45.cutline"
+    compileSdk 36
+    defaultConfig {
+        applicationId "io.github.mehal45.cutline"
+        minSdk 29
+        targetSdk 36
+        versionCode major * 10000 + minor * 100 + patch
+        versionName web.version
+    }
+    signingConfigs {
+        if (keyFile) release {
+            storeFile file(key.storeFile); storePassword key.storePassword; keyAlias key.keyAlias; keyPassword key.keyPassword
+        }
+    }
+    buildTypes {
+        release { minifyEnabled false; if (keyFile) signingConfig signingConfigs.release }
+    }
+    buildFeatures { buildConfig true }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    lint { checkReleaseBuilds false }
+}

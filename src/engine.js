@@ -7,6 +7,7 @@ import { valueAt, propAt } from "./keyframes.js";
 import { applyFx, hasFx, ADJUST } from "./fx.js";
 import { cutoutFrame, cutoutReady, matteCutout } from "./segment.js";
 import { tiltLayer } from "./tilt.js";
+import { drawText3D, fieldFont, noise, threeMoves } from "./text3d.js";
 import { htmlPreviewFrame } from "./html-clip.js";
 import { needsLiveRoute, routeLive, isRouted } from "./audiofx.js";
 import { levelFor } from "./media-audio.js";
@@ -362,6 +363,46 @@ export function transformAt(item, lt, isText = false) {
   };
 }
 
+/** Wiggle (item.wiggle = { amount: px on a 1080p frame, rot: degrees, speed: times a second }): added when drawing, so dragging the item still sets its resting place. */
+const wiggled = (item, tr, lt) => {
+  const w = item.wiggle;
+  if (!w || !(w.amount || w.rot)) return tr;
+  const s = lt * (w.speed ?? 2), seed = [...String(item.id)].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 997, 7);
+  return { ...tr, x: tr.x + ((w.amount || 0) / 1920) * noise(s, seed), y: tr.y + ((w.amount || 0) / 1080) * noise(s, seed + 1), rotation: tr.rotation + (w.rot || 0) * noise(s, seed + 2) };
+};
+
+const SHUTTER = 1 / 30; // motion blur 100% = the shutter stays open for a 30th of a second
+const BLUR_SAMPLES = 12;
+/** True when an item changes place, size or angle while the shutter is open around lt. */
+function movesAt(item, lt, isText) {
+  if (!(item.motionBlur > 0)) return false;
+  if (isText && item.three?.on && (threeMoves(item.three) || Object.keys(item.keyframes || {}).some((k) => k.startsWith("three.")))) return true;
+  const d = (SHUTTER * item.motionBlur) / 2;
+  const at = (t) => {
+    const a = animState(item.anim, t, item.dur), tr = wiggled(item, transformAt(item, t, isText), t);
+    return [tr.x + a.dx, tr.y + a.dy, a.scale * tr.scale, tr.rotation / 90, valueAt(item, "tiltX", t, 0) / 90, valueAt(item, "tiltY", t, 0) / 90];
+  };
+  const p = at(Math.max(0, lt - d)), q = at(Math.min(item.dur - 1e-4, lt + d));
+  return p.some((v, i) => Math.abs(v - q[i]) > 0.0007);
+}
+/** Draws an item several times while the shutter is open and mixes them evenly, like a real camera. */
+function motionBlurred(ctx, item, lt, W, H, draw) {
+  const sum = scratch(44, W, H), one = scratch(45, W, H);
+  for (const c of [sum, one]) { c.setTransform(1, 0, 0, 1, 0, 0); c.globalAlpha = 1; c.globalCompositeOperation = "source-over"; c.filter = "none"; }
+  sum.clearRect(0, 0, W, H);
+  sum.globalCompositeOperation = "lighter";
+  sum.globalAlpha = 1 / BLUR_SAMPLES;
+  for (let i = 0; i < BLUR_SAMPLES; i++) {
+    one.clearRect(0, 0, W, H);
+    draw(one, Math.max(0, Math.min(item.dur - 1e-4, lt + ((i + 0.5) / BLUR_SAMPLES - 0.5) * SHUTTER * item.motionBlur)));
+    sum.drawImage(one.canvas, 0, 0);
+  }
+  ctx.save();
+  if (item.blend && item.blend !== "normal") ctx.globalCompositeOperation = BLEND_MODES[item.blend]?.[1] || "source-over";
+  ctx.drawImage(sum.canvas, 0, 0);
+  ctx.restore();
+}
+
 /** Effect settings of an item at local time (keyframed amounts resolved). Null when it has none. */
 export function fxSettingsAt(item, lt) {
   if (!item.adjust && !item.filter?.type && !item.fx?.length && !item.chroma?.on) return null;
@@ -385,6 +426,10 @@ const sizeOf = (el, media) => el.getContext || (typeof ImageBitmap !== "undefine
  * original direct path, so older projects render exactly as before.
  */
 function drawVisual(ctx, project, item, lt, W, H) {
+  if (movesAt(item, lt, false)) {
+    const still = { ...item, motionBlur: 0, blend: "normal" };
+    return motionBlurred(ctx, item, lt, W, H, (c, t) => drawVisual(c, project, still, t, W, H));
+  }
   const media = project.media[item.mediaId];
   if (!media || media.kind === "audio") return;
   // During export a decoded VideoFrame may stand in for the <video> element.
@@ -395,7 +440,7 @@ function drawVisual(ctx, project, item, lt, W, H) {
   const [sw, sh] = sizeOf(el, media);
   if (!sw || !sh) return;
   const a = animState(item.anim, lt, item.dur);
-  const tr = transformAt(item, lt);
+  const tr = wiggled(item, transformAt(item, lt), lt);
   // While the crop tool is open the whole frame shows (the crop box is drawn over it).
   const crop = (!renderLock.exporting && getState().cropping?.id === item.id ? null : item.crop) || NO_CROP;
   const fit = Math.min(W / sw, H / sh);
@@ -732,13 +777,69 @@ export function hitTest(b, px, py, W, H) {
 export const textFont = (st, size) => `${st.italic ? "italic " : ""}${st.weight} ${size}px ${st.font}`;
 const applyCase = (text, st) => (st.uppercase ? text.toUpperCase() : text);
 
+/** 3D text (item.three.on): the same lines and places as flat text, drawn as solid letters. False if this device can't. */
+function drawSolidText(ctx, item, t, lt, a, tr, W, H) {
+  const st = item.style, size = st.size * (W / 1920);
+  const m = measureCtx();
+  m.font = textFont(st, size);
+  const words = item.words?.length ? item.words : [{ w: item.text }];
+  let full = applyCase(words.map((w) => w.w).join(""), st);
+  if (a.reveal < 1) full = full.slice(0, Math.round(full.length * a.reveal));
+  const lines = wrap(m, full, wrapWidth(item, W));
+  const lh = size * (st.lineHeight || 1.2), y0 = -((lines.length - 1) * lh) / 2, spacing = (st.letterSpacing || 0) * size;
+  const lineW = (l) => m.measureText(l).width + Math.max(0, [...l].length - 1) * spacing;
+  const maxW = Math.max(...lines.map(lineW));
+  const active = item.words?.findIndex((w) => t >= w.t0 && t < w.t1) ?? -1;
+  const from = active < 0 ? -1 : item.words.slice(0, active).reduce((n, w) => n + w.w.length, 0), to = active < 0 ? -1 : from + item.words[active].w.length;
+  const letters = [];
+  let i = 0, word = 0, at = 0;
+  lines.forEach((line, li) => {
+    const lw = lineW(line);
+    const x0 = st.align === "left" ? -maxW / 2 : st.align === "right" ? maxW / 2 - lw : -lw / 2;
+    let before = "";
+    for (const ch of line) {
+      const w = m.measureText(ch).width;
+      // Placed by the text before it, so letter pairs keep the font's own spacing.
+      const x = x0 + m.measureText(before + ch).width - w + [...before].length * spacing;
+      if (ch === " ") word++;
+      else letters.push({ ch, x, y: y0 + li * lh, w, i: i++, word, line: li, color: at >= from && at < to ? st.highlight : st.color });
+      before += ch; at += ch.length;
+    }
+    word++; at++;
+  });
+  const out = drawText3D(item, { letters, font: fieldFont(st), size, cx: (tr.x + a.dx) * W, cy: (tr.y + a.dy) * H, rotation: tr.rotation, scale: tr.scale * a.scale, lt, dur: item.dur }, W, H);
+  if (!out) return false;
+  const k = W / 1920, alpha = a.alpha * tr.opacity;
+  const glow = valueAt(item, "three.glow", lt, item.three.glow || 0);
+  ctx.save();
+  if (glow > 0.01) { // light spilling around the letters
+    const c = scratch(46, W, H);
+    c.setTransform(1, 0, 0, 1, 0, 0); c.globalCompositeOperation = "source-over"; c.globalAlpha = 1; c.filter = "none";
+    c.clearRect(0, 0, W, H); c.drawImage(out, 0, 0);
+    if (item.three.glowColor) { c.globalCompositeOperation = "source-in"; c.fillStyle = item.three.glowColor; c.fillRect(0, 0, W, H); c.globalCompositeOperation = "source-over"; }
+    ctx.globalCompositeOperation = "lighter";
+    for (const [r, g] of [[70, 0.55], [26, 0.6], [8, 0.4]]) { ctx.filter = `blur(${(r * k * tr.scale).toFixed(1)}px)`; ctx.globalAlpha = Math.min(1, alpha * glow * g); ctx.drawImage(c.canvas, 0, 0); }
+    ctx.filter = "none"; ctx.globalCompositeOperation = "source-over";
+  }
+  ctx.globalAlpha = alpha;
+  if (st.shadow) { ctx.shadowColor = st.shadow.color || "#000000aa"; ctx.shadowBlur = (st.shadow.blur ?? 8) * k; ctx.shadowOffsetX = (st.shadow.x ?? 4) * k; ctx.shadowOffsetY = (st.shadow.y ?? 4) * k; }
+  ctx.drawImage(out, 0, 0);
+  ctx.restore();
+  return true;
+}
+
 export function drawText(ctx, item, t, W, H) {
   const lt = t - item.start;
   if (lt < 0 || lt >= item.dur) return;
+  if (movesAt(item, lt, true)) {
+    const still = { ...item, motionBlur: 0 };
+    return motionBlurred(ctx, item, lt, W, H, (c, x) => drawText(c, still, item.start + x, W, H));
+  }
   const st = item.style;
   const a = animState(item.anim, lt, item.dur);
-  const tr = transformAt(item, lt, true);
+  const tr = wiggled(item, transformAt(item, lt, true), lt);
   if (tr.opacity <= 0) return;
+  if (item.three?.on && !item.shape && drawSolidText(ctx, item, t, lt, a, tr, W, H)) return;
   const size = st.size * (W / 1920);
   ctx.save();
   ctx.globalAlpha = a.alpha * tr.opacity;

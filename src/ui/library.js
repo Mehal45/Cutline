@@ -1,4 +1,5 @@
 // Left-panel catalogues: effects and filters (with live previews), audio (music + text-to-speech) and text presets.
+import { PHONE } from "../phone.js";
 import React, { useEffect, useRef, useState } from "react";
 import { useStore, getState } from "../store.js";
 import { EFFECTS, EFFECT_CATEGORIES, FILTERS, fxThumbnail } from "../fx.js";
@@ -12,6 +13,8 @@ import {
   addAdjustFromPreset, applyAdjustPreset, applyAudioPreset, saveMediaKit, setKitFiles, importKit,
 } from "../presets.js";
 import { VOICE_EFFECTS } from "../audiofx.js";
+import { THREE_PRESETS } from "../text3d.js";
+import { drawText } from "../engine.js";
 
 // ---------------- previews ----------------
 
@@ -339,7 +342,34 @@ function MyPresets() {
   </div>`;
 }
 
+/** Text › 3D text: a small moving picture of each look; click to add it at the playhead. */
+function Text3DTile({ p }) {
+  const ref = useRef();
+  useEffect(() => {
+    const ctx = ref.current.getContext("2d"), t0 = performance.now();
+    const style = { font: "Inter, sans-serif", align: "center", lineHeight: 1.2, ...p.style };
+    const fit = Math.min(1.9, 1500 / ([...p.label].length * style.size * 0.66)); // fill the tile
+    const item = { id: "tile", start: 0, dur: 4, text: p.label, x: 0.5, y: 0.52, scale: fit, rotation: 0, oneLine: true, style, three: p.three };
+    let on = true;
+    const step = () => {
+      if (!on) return;
+      ctx.clearRect(0, 0, 240, 135);
+      drawText(ctx, item, ((performance.now() - t0) / 1000) % 4, 240, 135);
+      setTimeout(step, 50);
+    };
+    step();
+    return () => { on = false; };
+  }, []);
+  return html`<button class="card" title=${p.hint} onClick=${() => addText({ text: p.label, style: p.style, three: structuredClone(p.three), anim: { in: { type: "none", dur: 0.4 }, out: { type: "fade", dur: 0.4 } } })}>
+    <canvas ref=${ref} width="240" height="135" class="thumb" /><span>${p.hint}</span>
+  </button>`;
+}
+
 export function TextTab({ part }) {
+  if (part === "three") return html`<div><b class="lib-title">3D text</b>
+    <p class="muted">Click a look to add it at the playhead. Change the words, material and motion in the panel's 3D tab.</p>
+    <div class="cards">${THREE_PRESETS.map((p) => html`<${Text3DTile} key=${p.label} p=${p} />`)}</div>
+  </div>`;
   useEffect(() => { TEXT_PRESETS.forEach((p) => p.style.font && loadFont(p.style.font, p.style.weight, p.style.italic)); }, []);
   if (part === "mine") return html`<${MyPresets} />`;
   if (part === "add") return html`<div class="tiles">
@@ -363,7 +393,7 @@ export function ElementsTab() {
   const [renaming, setRenaming] = useState(null);
   return html`<div>
     <b class="lib-title">Elements</b>
-    <p class="muted">Right-click a clip or layer › <b>Save as element</b> (or the button in its Video tab) to keep it with all its settings, like a green screen with its key already done. Click one to add it at the playhead, or drag it onto the timeline.</p>
+    <p class="muted">${PHONE ? "Press and hold" : "Right-click"} a clip or layer › <b>Save as element</b> (or the button in its Video tab) to keep it with all its settings, like a green screen with its key already done. Click one to add it at the playhead, or drag it onto the timeline.</p>
     ${!list.length && html`<p class="muted">No elements yet.</p>`}
     <div class="el-grid">
       ${list.map((el) => html`<div key=${el.id} class="el-tile" draggable="true" title=${`${el.name}\n${el.look.media.name}\nClick to add · drag onto the timeline`}

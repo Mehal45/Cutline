@@ -66,8 +66,8 @@ export function Home() {
             <span class="muted ell home-path">${folder(r.path)}</span>
           </div>
           <div class="home-btns">
-            ${r.exists && html`<button class="ibtn" title="Show in folder" onClick=${(e) => reveal(e, r)}><${Icon} n="folder" /></button>`}
-            <button class="ibtn" title="Remove from this list (the file stays)" onClick=${(e) => remove(e, r)}><${Icon} n="x" /></button>
+            ${r.exists && !desktop.android && html`<button class="ibtn" title="Show in folder" onClick=${(e) => reveal(e, r)}><${Icon} n="folder" /></button>`}
+            <button class="ibtn" title=${desktop.android ? "Delete this project" : "Remove from this list (the file stays)"} onClick=${(e) => remove(e, r)}><${Icon} n=${desktop.android ? "trash-2" : "x"} /></button>
           </div>
         </div>`)}
       </div>
