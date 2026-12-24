@@ -7,9 +7,9 @@ A free, open-source CapCut-style video editor for Windows, Mac and Android. No a
 **Click the button for your device. The download starts by itself.**
 
 <p>
-  <a href="https://github.com/Mehal45/Cutline/releases/latest/download/Cutline-Setup-Windows.exe"><img src="docs/download-windows.svg" alt="Download for Windows" width="264"></a>
-  <a href="https://github.com/Mehal45/Cutline/releases/latest/download/Cutline-Mac.dmg"><img src="docs/download-mac.svg" alt="Download for Mac" width="264"></a>
-  <a href="https://github.com/Mehal45/Cutline/releases/latest/download/Cutline-Android.apk"><img src="docs/download-android.svg" alt="Download for Android" width="264"></a>
+  <a href="https://github.com/Mehal45/Cutline/releases/latest/download/Cutline-Setup-Windows.exe"><img src="docs/download-windows.svg" alt="Download for Windows" width="284"></a>
+  <a href="https://github.com/Mehal45/Cutline/releases/latest/download/Cutline-Mac.dmg"><img src="docs/download-mac.svg" alt="Download for Mac" width="284"></a>
+  <a href="https://github.com/Mehal45/Cutline/releases/latest/download/Cutline-Android.apk"><img src="docs/download-android.svg" alt="Download for Android" width="284"></a>
 </p>
 
 You don't need a GitHub account, and you don't need the green **Code** button: that one is for programmers.
