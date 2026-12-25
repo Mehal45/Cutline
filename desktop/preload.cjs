@@ -3,6 +3,8 @@ const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 const token = ipcRenderer.sendSync("cutline:token");
 
+ipcRenderer.on("cutline:encoder-port", (e, id) => window.postMessage({ cutlineEncoder: id }, location.origin, e.ports));
+
 contextBridge.exposeInMainWorld("cutlineDesktop", {
   /** Absolute path of a File the user picked or dropped ("" for generated files). */
   pathFor: (file) => { try { return webUtils.getPathForFile(file) || null; } catch { return null; } },
@@ -30,6 +32,9 @@ contextBridge.exposeInMainWorld("cutlineDesktop", {
   pickFolder: (start) => ipcRenderer.invoke("cutline:pick-folder", start),
   exportBegin: (name) => ipcRenderer.invoke("cutline:export-begin", name),
   exportWrite: (id, data, position) => ipcRenderer.invoke("cutline:export-write", id, data, position),
+  exportRestart: (id) => ipcRenderer.invoke("cutline:export-restart", id),
+  /** The fast video writer (Windows): its `count` message ports arrive as a window message { cutlineEncoder: id }. False = there is none. */
+  encoder: (id, count) => ipcRenderer.invoke("cutline:encoder", id, count),
   pickVideo: () => ipcRenderer.invoke("cutline:pick-video"),
   exportEnd: (id, abort) => ipcRenderer.invoke("cutline:export-end", id, abort),
   onSavedFile: (cb) => ipcRenderer.on("cutline:saved-file", (_e, p) => cb(p)),
@@ -47,6 +52,11 @@ contextBridge.exposeInMainWorld("cutlineDesktop", {
   proxyDone: (part, final, audio) => ipcRenderer.invoke("cutline:proxy-done", part, final, audio),
   proxyAbort: (part) => ipcRenderer.invoke("cutline:proxy-abort", part),
   proxyClear: () => ipcRenderer.invoke("cutline:proxy-clear"),
+  /** Pieces of the export made in advance (src/ready.js). */
+  readyList: (files) => ipcRenderer.invoke("cutline:ready-list", files),
+  readyRead: (name) => ipcRenderer.invoke("cutline:ready-read", name),
+  readyWrite: (name, data) => ipcRenderer.invoke("cutline:ready-write", name, data),
+  readyClear: () => ipcRenderer.invoke("cutline:ready-clear"),
   /** Headless export (Cutline --export …): the job, progress, and the result back to the main process. */
   headless: {
     job: () => ipcRenderer.invoke("cutline:headless-job"),

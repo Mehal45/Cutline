@@ -1,13 +1,14 @@
 // Shape layers: rectangles, circles, triangles, stars, arrows… on the text tracks. Each one can be moved,
 // resized, rotated and animated like a text, with its own fill / outline colours.
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getState, setState, edit, editLive, uid, findItem, defaultTextStyle } from "../store.js";
 import { SHAPES, LINE_SHAPES, EQUAL_SIDES, shapeOutline } from "../engine.js";
 import { html, Icon, Field, Section, Slider, KSlider } from "./kit.js";
 import { setting } from "../settings.js";
+import { STICKERS, STICKER_GROUPS, isSticker, stickerInfo, drawSticker } from "../stickers.js";
 
 const pct = (v) => `${Math.round(v * 100)}%`;
-export const shapeName = (type) => SHAPES.find((s) => s[0] === type)?.[1] || "Shape";
+export const shapeName = (type) => stickerInfo(type)?.label || SHAPES.find((s) => s[0] === type)?.[1] || "Shape";
 
 /** Default size (px on a 1920-wide frame) for a new shape. */
 function defaultSize(type) {
@@ -73,12 +74,72 @@ export function ShapesTab({ part }) {
   </div>`;
 }
 
+/** Adds a sticker at the playhead. */
+export function addSticker(st) {
+  const { time } = getState(), id = uid();
+  edit((p) => p.texts.push({
+    id, start: time, dur: setting("textDur"), text: "", x: 0.5, y: 0.5, scale: 1, rotation: 0, opacity: 1,
+    shape: { type: st.type, w: st.w * 1.6, h: st.h * 1.6, color: st.color, mode: "fill" },
+    style: defaultTextStyle(),
+    anim: { in: { type: "none", dur: 0.3 }, out: { type: "none", dur: 0.3 } },
+  }));
+  setState({ selection: [{ kind: "text", id }] });
+}
+
+/** A sticker's picture for its button; it moves while the mouse is on it (all the time on phones it stays still). */
+function StickerIcon({ st, live }) {
+  const ref = useRef();
+  useEffect(() => {
+    const c = ref.current.getContext("2d"), S = ref.current.width;
+    const k = (S - 8) / Math.max(st.w, st.h);
+    const draw = (t) => { c.setTransform(1, 0, 0, 1, 0, 0); c.globalAlpha = 1; c.clearRect(0, 0, S, S); c.translate(S / 2, S / 2); drawSticker(c, st, st.w * k, st.h * k, t, 5); };
+    if (!live) { draw(1); return; }
+    const t0 = performance.now();
+    let raf;
+    const tick = () => { draw(((performance.now() - t0) / 1000) % 5); raf = requestAnimationFrame(tick); };
+    tick();
+    return () => cancelAnimationFrame(raf);
+  }, [st, live]);
+  return html`<canvas ref=${ref} width="152" height="152" class="sticker-ico" />`;
+}
+
+/** Library › Stickers: animated stickers, by group. */
+export function StickersTab({ part }) {
+  const [over, setOver] = useState(null);
+  const list = STICKERS.filter((s) => s.group === part);
+  return html`<div>
+    <p class="muted small">Click a sticker to add it at the playhead. They move by themselves; drag one in the player to place it, and pick its colour in the panel on the right.</p>
+    <div class="sticker-grid">
+      ${list.map((s) => html`<button key=${s.type} class="shape-btn" title=${s.label} onPointerEnter=${() => setOver(s.type)} onPointerLeave=${() => setOver(null)} onClick=${() => addSticker(s)}>
+        <${StickerIcon} st=${s} live=${over === s.type} /><span>${s.label}</span></button>`)}
+    </div>
+  </div>`;
+}
+
+function StickerFields({ t, set }) {
+  const s = t.shape, info = stickerInfo(s.type);
+  if (!info) return html`<p class="muted">This sticker needs a newer version of Cutline.</p>`;
+  return html`<div>
+    <${Section} title="Sticker">
+      <div class="grid2">
+        ${info.color && html`<${Field} label="Colour"><input type="color" value=${s.color || info.color} onChange=${(e) => set((x) => (x.color = e.target.value))} /><//>`}
+        <${Slider} label="Speed" value=${s.speed ?? 1} min=${0.25} max=${3} step=${0.05} format=${(v) => v.toFixed(2) + "×"} onChange=${(v, live) => set((x) => (x.speed = v), live)} />
+      </div>
+      <${Slider} label="Size" value=${s.w} min=${40} max=${2400} step=${1} format=${(v) => `${Math.round(v)} px`} onChange=${(v, live) => set((x) => { x.h = (x.h / x.w) * v; x.w = v; }, live)} />
+    <//>
+    <${Section} title="Opacity">
+      <${KSlider} kind="text" id=${t.id} path="opacity" label="Opacity" min=${0} max=${1} fallback=${1} format=${pct} />
+    <//>
+  </div>`;
+}
+
 /** Inspector for a shape layer. */
 export function ShapeFields({ t }) {
   const s = t.shape;
   const set = (fn, live) => (live ? editLive : edit)((p) => { const x = findItem(p, "text", t.id); if (x) { x.shape = { ...x.shape }; fn(x.shape); } });
   const remember = (k, v) => { try { const o = JSON.parse(localStorage.getItem("cutline.lastShapeLook") || "{}"); o[k] = v; localStorage.setItem("cutline.lastShapeLook", JSON.stringify(o)); } catch { /* ignore */ } };
   const setK = (k) => (v, live) => { set((sh) => (sh[k] = v), live); if (["fill", "stroke", "strokeW", "mode"].includes(k)) remember(k, v); };
+  if (isSticker(s.type)) return html`<${StickerFields} t=${t} set=${set} />`;
   const line = LINE_SHAPES.has(s.type);
   const sq = EQUAL_SIDES.has(s.type);
   const alpha = (c) => parseInt((c || "").slice(7) || "ff", 16) / 255;

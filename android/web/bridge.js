@@ -27,6 +27,7 @@
     if (a.error) throw new Error(a.error);
     return a.ok;
   };
+  let readySpace = Promise.resolve(true), readyWrites = 0;
   let leave = null;
   window.__cutlineLeave = () => leave?.();
 
@@ -124,6 +125,19 @@
       return to;
     },
     async proxyAbort(slot) { N.end(slot.id, true); await post("delete", { p: slot.part }); },
+    // Pieces of exports made in advance (src/ready.js): at most 1.5 GB, and none when the phone is nearly full.
+    async readyList() {
+      readySpace = post("trim", { most: 1.4 * 2 ** 30 | 0 }).then(() => true, () => false);
+      return { stamps: {}, have: await names("/ready"), version: "CUTLINE_VERSION" };
+    },
+    readyRead: async (name) => { const r = await fetch(at("file", { p: "/ready/" + name })); return r.ok ? new Uint8Array(await r.arrayBuffer()) : null; },
+    async readyWrite(name, data) {
+      if (!(await readySpace)) return false;
+      await post("put", { p: "/ready/" + name }, data);
+      if (++readyWrites % 20 === 0) readySpace = post("trim", { most: 1.4 * 2 ** 30 | 0 }).then(() => true, () => false);
+      return true;
+    },
+    async readyClear() { for (const n of await names("/ready")) await post("delete", { p: "/ready/" + n }); },
     async proxyClear() { for (const n of await names("/proxies")) await post("delete", { p: "/proxies/" + n }); },
   };
 })();

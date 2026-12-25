@@ -15,6 +15,7 @@ import {
 import { VOICE_EFFECTS } from "../audiofx.js";
 import { THREE_PRESETS } from "../text3d.js";
 import { drawText } from "../engine.js";
+import { SoundLibrary } from "./sound-library.js";
 
 // ---------------- previews ----------------
 
@@ -258,16 +259,15 @@ export function AudioTab({ part }) {
     catch (err) { toast("Text to speech failed: " + err.message); }
     setBusy(false);
   };
-  const music = html`<div>
-    <b class="lib-title">Music & sounds</b>
-    <button class="primary wide" onClick=${() => input.current.click()}>+ Import music or sound</button>
+  const lib = part === "music" || part === "sounds" ? part : null;
+  const own = html`<div>
+    <button class="wide" style=${{ marginTop: 0, marginBottom: 8 }} onClick=${() => input.current.click()}>+ Import ${lib === "sounds" ? "your own sound" : "your own music"}</button>
     <input ref=${input} type="file" multiple accept="audio/*" hidden
       onChange=${(e) => { importFiles([...e.target.files]); e.target.value = ""; }} />
-    <p class="muted">Sounds go to the library (Media tab): click one to listen, then add it to an audio track. Select it on the timeline to change volume, fades, cleanup and voice effects.</p>
   </div>`;
-  if (part === "music") return music;
+  if (lib) return html`<div>${own}<${SoundLibrary} key=${lib} kind=${lib} /></div>`;
   return html`<div>
-    ${!part && music}
+    ${!part && own}
     <b class="lib-title">Text to speech</b>
     <p class="muted">Natural voices generated on your computer (Kokoro). The voice model (~90 MB) downloads once.</p>
     <textarea rows="4" placeholder=${selectedText ? `Leave empty to read the selected text: "${selectedText.slice(0, 40)}"` : "What should the voice say?"}

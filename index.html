@@ -338,6 +338,21 @@
     .ell { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .row.wrap { flex-wrap: wrap; }
 
+    .mo-head { font-size: 11px; color: var(--muted); margin: 10px 0 5px; font-weight: 600; }
+    .mo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 6px; }
+    .mo-tile { padding: 3px 3px 5px; display: grid; gap: 4px; font-size: 11px; text-align: center; min-width: 0; }
+    .mo-tile canvas { width: 100%; height: auto; aspect-ratio: 132 / 74; border-radius: 4px; background: #14161c; display: block; }
+    .mo-tile:hover { border-color: var(--accent); }
+    .mo-tile.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); color: var(--text); }
+    .snd-row { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 6px; }
+    .snd-row:hover, .snd-row.on { background: rgba(255,255,255,.06); }
+    .snd-row .snd-name { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.25; cursor: pointer; }
+    .snd-row small { display: block; font-size: 11px; }
+    .snd-row button { padding: 5px 7px; flex: none; }
+    .snd-row.on .snd-play { color: var(--accent); }
+    .sticker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 6px; margin-top: 8px; }
+    .sticker-grid .shape-btn { min-width: 0; font-size: 11px; }
+    .sticker-ico { width: 100%; height: auto; aspect-ratio: 1; display: block; }
     .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 8px 0; }
     .card { padding: 4px; display: grid; gap: 4px; font-size: 11px; text-align: center; }
     .card .thumb { width: 100%; height: auto; aspect-ratio: 16 / 9; border-radius: 4px; background: #000; }

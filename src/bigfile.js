@@ -221,17 +221,30 @@ function audioConfig(codec, priv, rate, channels) {
   return null;
 }
 
-/** Decodes audio packets ({ ts, dur, data }) into an AudioBuffer. */
-export async function decodePackets(config, samples) {
+/** The packets needed for [from, to] seconds (a little extra in front: the decoder needs a run-up). */
+function packetsFor(samples, range) {
+  if (!range) return samples;
+  const a = (range[0] - 0.2) * 1e6, b = (range[1] + 0.1) * 1e6;
+  return samples.filter((s) => s.ts + s.dur > a && s.ts < b);
+}
+
+/**
+ * Decodes audio packets ({ ts, dur, data }) into an AudioBuffer. With range = [from, to] (seconds) only that part is
+ * decoded; the buffer then starts at `buffer.from` seconds.
+ */
+export async function decodePackets(config, all, range = null) {
+  const samples = packetsFor(all, range);
+  if (!samples.length) return null;
+  const from = range ? Math.max(0, samples[0].ts) / 1e6 : 0;
   if (!(await AudioDecoder.isConfigSupported(config).catch(() => ({ supported: false }))).supported) return null;
   const rate = config.sampleRate, channels = config.numberOfChannels;
   const last = samples.reduce((m, s) => Math.max(m, s.ts + s.dur), 0);
-  const length = Math.max(1, Math.ceil((last / 1e6) * rate));
+  const length = Math.max(1, Math.ceil((last / 1e6 - from) * rate));
   const out = Array.from({ length: channels }, () => new Float32Array(length));
   let error = null;
   const dec = new AudioDecoder({
     output: (d) => {
-      const at = Math.round((d.timestamp / 1e6) * rate);
+      const at = Math.round((d.timestamp / 1e6 - from) * rate);
       for (let c = 0; c < Math.min(channels, d.numberOfChannels); c++) {
         const tmp = new Float32Array(d.numberOfFrames);
         d.copyTo(tmp, { planeIndex: c, format: "f32-planar" });
@@ -251,14 +264,15 @@ export async function decodePackets(config, samples) {
   dec.close();
   const buf = new AudioBuffer({ length, numberOfChannels: channels, sampleRate: rate });
   out.forEach((data, c) => buf.copyToChannel(data, c));
+  buf.from = from;
   return buf;
 }
 
 /** The audio track of a big file, decoded into an AudioBuffer a piece at a time. Null if there's no usable sound. */
-export async function decodeBigAudio(media) {
+export async function decodeBigAudio(media, range = null) {
   const { scannedAudio } = await import("./decode.js");
   const scanned = await scannedAudio(media).catch(() => null);
-  if (scanned) return decodePackets(scanned.config, scanned.samples);
+  if (scanned) return decodePackets(scanned.config, scanned.samples, range);
   const src = await byteSource(media);
   let samples, config;
   if (/\.(mkv|webm)$/i.test(media.name)) {
@@ -278,16 +292,18 @@ export async function decodeBigAudio(media) {
     config = audioConfig(t.codec.startsWith("mp4a") ? "mp4a" : t.codec, dsi ? new Uint8Array(dsi) : null, t.audio.sample_rate, t.audio.channel_count);
     samples = mp4Samples(index, t.id);
   }
+  samples = packetsFor(samples, range);
   if (!config || !samples.length) return null;
+  const from = range ? Math.max(0, samples[0].ts) / 1e6 : 0;
   if (!(await AudioDecoder.isConfigSupported(config).catch(() => ({ supported: false }))).supported) return null;
   const rate = config.sampleRate, channels = config.numberOfChannels;
   const last = samples.reduce((m, s) => Math.max(m, s.ts + s.dur), 0);
-  const length = Math.max(1, Math.ceil((last / 1e6) * rate));
+  const length = Math.max(1, Math.ceil((last / 1e6 - from) * rate));
   const out = Array.from({ length: channels }, () => new Float32Array(length));
   let error = null;
   const dec = new AudioDecoder({
     output: (d) => {
-      const at = Math.round((d.timestamp / 1e6) * rate);
+      const at = Math.round((d.timestamp / 1e6 - from) * rate);
       for (let c = 0; c < Math.min(channels, d.numberOfChannels); c++) {
         const tmp = new Float32Array(d.numberOfFrames);
         d.copyTo(tmp, { planeIndex: c, format: "f32-planar" });
@@ -315,5 +331,6 @@ export async function decodeBigAudio(media) {
   dec.close();
   const buf = new AudioBuffer({ length, numberOfChannels: channels, sampleRate: rate });
   out.forEach((data, c) => buf.copyToChannel(data, c));
+  buf.from = from;
   return buf;
 }

@@ -11,7 +11,8 @@ const out = path.join(here, "../app/src/main/assets/web");
 await rm(out, { recursive: true, force: true });
 await mkdir(out, { recursive: true });
 await cp(path.join(root, "src"), path.join(out, "src"), { recursive: true });
-await cp(path.join(here, "bridge.js"), path.join(out, "bridge.js"));
+const { version } = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
+await writeFile(path.join(out, "bridge.js"), (await readFile(path.join(here, "bridge.js"), "utf8")).replace("CUTLINE_VERSION", version));
 
 // One small file per library that re-exports it; React's parts end up in one shared piece (there must be only one React).
 const libs = { react: "react", "react-dom-client": "react-dom/client", htm: "htm", "mp4-muxer": "mp4-muxer", mp4box: "mp4box" };

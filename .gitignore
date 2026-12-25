@@ -7,3 +7,5 @@ examples/
 projects/
 upgrade/
 mcp/node_modules/
+native/encoder/target/
+desktop/bin/

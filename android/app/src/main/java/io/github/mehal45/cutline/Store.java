@@ -48,6 +48,25 @@ final class Store {
         registry = r;
         for (String d : new String[] { "projects", "data", "media" }) new File(context.getFilesDir(), d).mkdirs();
         proxies().mkdirs();
+        ready().mkdirs();
+    }
+
+    /** Pieces of exports made in advance (src/ready.js). In the cache: Android may clear them when space is short. */
+    private File ready() { return new File(context.getCacheDir(), "ready"); }
+
+    /** Keeps the pieces under `most` bytes (the oldest go first). False when the phone has less than 3 GB left. */
+    boolean trimReady(long most) {
+        File[] all = ready().listFiles();
+        if (all == null) return false;
+        java.util.Arrays.sort(all, java.util.Comparator.comparingLong(File::lastModified));
+        long sum = 0, old = System.currentTimeMillis() - 14L * 86400000;
+        for (File f : all) sum += f.length();
+        for (File f : all) {
+            if (sum <= most && f.lastModified() > old) break;
+            sum -= f.length();
+            f.delete();
+        }
+        return ready().getUsableSpace() > (3L << 30);
     }
 
     private File proxies() { return new File(context.getCacheDir(), "proxies"); }
@@ -59,6 +78,7 @@ final class Store {
         if (path.startsWith("/projects/")) { root = new File(context.getFilesDir(), "projects"); rest = path.substring(10); }
         else if (path.startsWith("/data/")) { root = new File(context.getFilesDir(), "data"); rest = path.substring(6); }
         else if (path.startsWith("/proxies/")) { root = proxies(); rest = path.substring(9); }
+        else if (path.startsWith("/ready/")) { root = ready(); rest = path.substring(7); }
         else return null;
         if (rest.isEmpty() || rest.contains("/") || rest.contains("\\") || rest.equals("..") || rest.equals(".")) return null;
         return new File(root, rest);

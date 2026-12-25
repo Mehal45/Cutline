@@ -1,19 +1,23 @@
 // Offline audio mix + frame-by-frame MP4 export with WebCodecs.
 import { Muxer, ArrayBufferTarget, StreamTarget } from "mp4-muxer";
 import { htmlFrameAt, EXPORT_COPIES } from "./html-clip.js";
-import { layoutMain, projectDuration } from "./store.js";
+import { getState, setState, subscribe, layoutMain, projectDuration } from "./store.js";
 import {
   drawFrame, renderLock, clipSpeed, activeClips, activeOverlays, exportFrames, seekClipElement, volumeAt, textSounds, visibleSources, compoundView,
 } from "./engine.js";
 import { demux, SegmentDecoder } from "./decode.js";
 import { interpolate } from "./interp.js";
 import { buildChain, needsChain, prepareContext, loudnessGain } from "./audiofx.js";
-import { decodeMedia } from "./media-audio.js";
+import { decodeParts } from "./media-audio.js";
 import { prepareDuck, duckGain } from "./duck.js";
 import { openEarlier } from "./export-update.js";
 import { Drawn } from "./export-check.js";
 import { loadCutout } from "./segment.js";
 import { hasKeys } from "./keyframes.js";
+import { openNative, hasNative } from "./native-encoder.js";
+import { BrowserWriter } from "./browser-writer.js";
+import { openReady, readyFits } from "./ready.js";
+import { USUAL, rememberedOrder, stopTest, testing, testMethods, testWhenIdle } from "./export-method.js";
 import { hasCurve, sourceSpan, rateSamples } from "./speed.js";
 
 /** Every piece of timeline audio: { item, start, buf-source media } — main clips, overlay layers, audio items. */
@@ -53,18 +57,21 @@ const shapedVolume = (item) => {
   return (au.volume ?? 1) !== 1 || au.fadeIn > 0 || au.fadeOut > 0 || au.duck > 0 || hasKeys(item, "volume");
 };
 
-/** Mixes all timeline audio into one AudioBuffer at `sampleRate` with `channels`. */
-export async function mixAudio(project, sampleRate = 48000, channels = 2) {
+/** Mixes all timeline audio into one AudioBuffer at `sampleRate` with `channels`. part = [from, to]: only that stretch gets its sound (the rest stays silent). */
+export async function mixAudio(project, sampleRate = 48000, channels = 2, part = null) {
   const dur = Math.max(0.1, projectDuration(project));
   const ctx = new OfflineAudioContext(channels, Math.ceil(dur * sampleRate), sampleRate);
-  const sources = audioSources(project);
+  const sources = audioSources(project).filter((s) => !part || (s.start < part[1] + 0.5 && s.start + s.item.dur > part[0] - 0.5));
   await prepareDuck(project);
   if (sources.some((s) => needsChain(s.item.audio))) await prepareContext(ctx);
+  const used = new Map(); // mediaId -> the parts of it that are heard
+  for (const { item } of sources) { const l = used.get(item.mediaId) || []; l.push([item.in || 0, (item.in || 0) + sourceSpan(item)]); used.set(item.mediaId, l); }
+  const parts = new Map();
+  for (const [id, ranges] of used) if (project.media[id]) parts.set(id, await decodeParts(project.media[id], ranges));
   for (const { item, start } of sources) {
-    const media = project.media[item.mediaId];
-    if (!media) continue;
-    const buf = await decodeMedia(media);
+    const buf = parts.get(item.mediaId)?.(item.in || 0);
     if (!buf) continue;
+    const at = (item.in || 0) - (buf.from || 0); // where the clip starts inside the decoded part
     const src = ctx.createBufferSource();
     src.buffer = buf;
     const gain = ctx.createGain();
@@ -89,7 +96,7 @@ export async function mixAudio(project, sampleRate = 48000, channels = 2) {
     }
     const speed = clipSpeed(item);
     const span = sourceSpan(item);
-    const level = item.audio?.normalize ? loudnessGain(buf, item.in || 0, (item.in || 0) + span) : 1;
+    const level = item.audio?.normalize ? loudnessGain(buf, at, at + span) : 1;
     src.connect(gain);
     if (needsChain(item.audio) || level !== 1) {
       const chain = buildChain(ctx, item.audio || {}, level);
@@ -103,7 +110,7 @@ export async function mixAudio(project, sampleRate = 48000, channels = 2) {
       src.playbackRate.setValueAtTime(rateSamples(item, 2)[0], 0);
       src.playbackRate.setValueCurveAtTime(rateSamples(item, Math.ceil(item.dur * 100)), start, Math.max(0.001, item.dur));
     } else src.playbackRate.value = speed;
-    src.start(start, item.in || 0, span);
+    src.start(start, Math.max(0, at), span);
   }
   return ctx.startRendering();
 }
@@ -173,11 +180,11 @@ function keepPicture(id, src) {
  * Picks (or makes) the picture each video shows at export time t. With `smooth` = { method, blur, fps }, frames
  * that fall between two real frames are interpolated, and `blur` (0..1 of a frame) adds motion blur.
  */
-async function prepareFrame(project, t, decoders, smooth, nextT = null, htmlScale = 1, htmlCopies = 1) {
+async function prepareFrame(project, t, decoders, smooth, nextT = null, htmlScale = 1, htmlCopies = 1, pics = exportFrames) {
   const visible = visibleSources(project, t);
   const live = new Set(visible.flatMap((c) => [c.item.id, c.item.id + "#matte", c.item.id + "#alpha"]));
   for (const [id, dec] of decoders) {
-    if (!live.has(id)) { dec?.close(); decoders.delete(id); exportFrames.delete(id); }
+    if (!live.has(id)) { dec?.close(); decoders.delete(id); pics.delete(id); }
   }
   // HTML layers are drawn by their own pages: ask all of them at once, while the videos decode.
   const htmlJobs = visible.filter((c) => c.media?.kind === "html").map((c) => htmlFrameAt(c.media, c.sourceTime, htmlScale, htmlCopies).then((b) => [c.item.id, b]));
@@ -219,9 +226,9 @@ async function prepareFrame(project, t, decoders, smooth, nextT = null, htmlScal
         decoders.set(c.item.id, null); // fall back to seeking for the rest of this clip
       }
     }
-    if (frame) exportFrames.set(c.item.id, frame);
+    if (frame) pics.set(c.item.id, frame);
     else {
-      exportFrames.delete(c.item.id);
+      pics.delete(c.item.id);
       await seekClipElement(c.item, media, c.sourceTime);
     }
     // Transparent WebM (VP8/VP9 alpha): the alpha pictures are decoded in step with the colour ones.
@@ -230,7 +237,7 @@ async function prepareFrame(project, t, decoders, smooth, nextT = null, htmlScal
       const ak = c.item.id + "#alpha";
       if (!decoders.has(ak)) decoders.set(ak, new SegmentDecoder(own.alpha, c.sourceTime));
       const af = await decoders.get(ak).frameAt(c.sourceTime).catch(() => null);
-      if (af) exportFrames.set(ak, af); else exportFrames.delete(ak);
+      if (af) pics.set(ak, af); else pics.delete(ak);
     }
     // A mask video for this clip (matte cut-out, or the speaker's mask for texts behind the person).
     const matteId = c.item.cutout?.mode === "matte" ? c.item.cutout.mediaId : c.item.personMatte?.mediaId;
@@ -240,10 +247,10 @@ async function prepareFrame(project, t, decoders, smooth, nextT = null, htmlScal
       if (!decoders.has(mk)) { const d = await demux(matte); decoders.set(mk, d ? new SegmentDecoder(d, c.sourceTime) : null); }
       const md = decoders.get(mk);
       const mf = md && await md.frameAt(c.sourceTime).catch(() => null);
-      if (mf) exportFrames.set(mk, mf); else exportFrames.delete(mk);
+      if (mf) pics.set(mk, mf); else pics.delete(mk);
     }
   }
-  for (const [id, b] of await Promise.all(htmlJobs)) exportFrames.set(id, b);
+  for (const [id, b] of await Promise.all(htmlJobs)) pics.set(id, b);
   // Start the next frame's HTML pictures now; they're ready by the time this frame is encoded.
   // (nextT: one time or a list; each page has several windows, so several frames are seeked at once.)
   for (const nt of [].concat(nextT ?? [])) {
@@ -256,20 +263,127 @@ async function prepareFrame(project, t, decoders, smooth, nextT = null, htmlScal
  * opts = { width, height, fps, codec: "avc"|"hevc"|"av1"|"vp9", quality } (defaults: project size, H.264, high).
  */
 export async function exportMp4(project, onProgress, signal, opts = {}) {
+  asked++; // from here on nothing is made in advance: two at once would draw into each other's pictures
+  try {
+    await stopReady();
+    return await exportAny(project, onProgress, signal, opts);
+  } finally { asked--; }
+}
+
+let sound = null; // { project, mix }: the whole video's sound, mixed while the export window is open
+
+/** The export window opened (or closed: null): the sound is mixed while the person picks a name. */
+export function prepareSound(project) {
+  if (!project || projectDuration(project) <= 0) { sound = null; return; }
+  if (sound?.project === project) return;
+  const mix = mixAudio(project, 48000, 2, [0, projectDuration(project)]);
+  mix.catch(() => {}); // the export mixes it again and reports what's wrong
+  sound = { project, mix };
+}
+let asked = 0; // exports the person is waiting for
+
+async function exportAny(project, onProgress, signal, opts) {
   // Draft (review copies): half size, small file; HTML layers are drawn at that size too.
   if (opts.draft) {
     const k = Math.min(1, 960 / Math.max(project.width, project.height));
     opts = { quality: "small", ...opts, width: opts.width ?? Math.round(project.width * k / 2) * 2, height: opts.height ?? Math.round(project.height * k / 2) * 2 };
   }
-  try {
-    return await exportOnce(project, onProgress, signal, opts);
-  } catch (e) {
-    // The graphics card's encoder sometimes stops part-way (driver hiccup). Try once more with the software encoder.
-    const encoderFailed = /encode|encoder|codec/i.test(String(e?.message || e)) && e?.name !== "AbortError";
-    if (!encoderFailed || opts.software) throw e;
-    console.warn("Export: hardware encoder failed, retrying with the software encoder", e);
-    return exportOnce(project, onProgress, signal, { ...opts, software: true });
+  // The quickest way on this computer first (see export-method.js). Whatever goes wrong there, the next one takes over.
+  let ways = opts.software ? ["software"] : await waysFor(project, signal, opts);
+  while (ways.length) {
+    const way = ways[0], state = {};
+    try {
+      return await exportOnce(project, onProgress, signal, { ...opts, native: way === "native", software: way === "software", state });
+    } catch (e) {
+      if (e?.name === "AbortError") throw e;
+      if (state.kept) { // with pieces made in advance: once more, all made new
+        console.warn("Export: again without the pieces made in advance", e);
+        opts = { ...opts, ready: false };
+        await opts.sink?.restart?.();
+        continue;
+      }
+      ways = ways.slice(1);
+      if (way !== "native" || !state.native) {
+        // No fast writer here: that was the browser's encoder. It sometimes stops part-way (driver hiccup).
+        if (way === "native") ways = ways.filter((w) => w !== "browser");
+        if (!/encode|encoder|codec/i.test(String(e?.message || e))) throw e;
+      }
+      if (!ways.length) throw e;
+      console.warn(`Export: ${way} failed, trying ${ways[0]}`, e);
+      await opts.sink?.restart?.();
+    }
   }
+}
+
+/** What the encoders are asked for in this export. */
+function writerJob(project, opts) {
+  const codec = opts.codec ?? "avc", width = opts.width ?? project.width, height = opts.height ?? project.height, fps = opts.fps ?? project.fps;
+  const cfg = { codec, width, height, fps, bitrate: bitrateFor(width, height, fps, opts.quality, opts.customKbps) };
+  const pick = (software, hardware) => pickVideoCodec(codec, width, height, fps, cfg.bitrate, software, hardware);
+  return { cfg, configFor: async (software) => (!software && opts.encoder === "hardware" && await pick(false, true)) || pick(software) };
+}
+
+/** The order to try the ways of writing. An export long enough to be worth it tests this computer first (once). */
+async function waysFor(project, signal, opts) {
+  await stopTest();
+  if (opts.base || opts.native === false) return ["browser", "software"];
+  if (opts.encoder === "hardware") return USUAL; // the person's own choice
+  const { cfg, configFor } = writerJob(project, opts);
+  const known = await rememberedOrder(cfg).catch(() => USUAL);
+  if (known) return known;
+  const seconds = Math.min(projectDuration(project), opts.to ?? Infinity) - (+opts.from || 0);
+  if (!signal || seconds < 60 || opts.ready) return USUAL; // scripts (no signal) and short videos don't wait for a test
+  renderLock.exporting = true; // nothing else may use the graphics card meanwhile
+  try { return await testMethods(cfg, configFor, signal); }
+  finally { renderLock.exporting = false; if (signal.aborted) throw new DOMException("Export cancelled", "AbortError"); }
+}
+
+/** Finds this computer's quickest way in a quiet moment, so the first export needn't. choice() = the export settings of now. */
+export function prepareExports(choice) {
+  testWhenIdle(() => {
+    const s = getState();
+    return !s.playing && !asked && !making && !renderLock.exporting && !document.hidden && !Object.values(s.proxies || {}).some((x) => x.state === "building");
+  }, () => {
+    const o = choice();
+    return o && projectDuration(o.project) > 0 ? writerJob(o.project, o) : null;
+  });
+}
+
+let making = null; // { stop, done }: pieces being made in advance right now
+
+/** Ends the making of pieces and waits until the graphics card is free again. */
+export async function stopReady() { making?.stop.abort(); renderLock.making = false; await making?.done; }
+
+/**
+ * Makes the export in advance while the person isn't doing anything: starts a moment after the last click, key or
+ * change, and stops at once when they go on. choice() = the project and the export settings of now, or null.
+ */
+export function readyWhenIdle(choice) {
+  if (!readyFits()) return;
+  let touched = performance.now(), last = null, finished = "", failures = 0, plugged = true, seen = getState();
+  const touch = () => { touched = performance.now(); making?.stop.abort(); renderLock.making = false; };
+  for (const e of ["pointerdown", "keydown", "wheel"]) window.addEventListener(e, touch, { passive: true, capture: true });
+  document.addEventListener("visibilitychange", touch); // a phone must stop when the app is out of sight
+  subscribe(() => {
+    const s = getState();
+    if (s.project !== seen.project || s.time !== seen.time || s.playing !== seen.playing || s.hoverTime !== seen.hoverTime) touch();
+    seen = s;
+  });
+  navigator.getBattery?.().then((b) => { const f = () => { plugged = b.charging || b.level > 0.4; if (!plugged && making) touch(); }; b.addEventListener("chargingchange", f); b.addEventListener("levelchange", f); f(); }, () => {});
+  setInterval(async () => {
+    const s = getState();
+    if (making || asked || failures > 2 || !plugged || s.playing || s.home || renderLock.exporting || testing() || document.hidden || performance.now() - touched < 1500
+      || Object.values(s.proxies || {}).some((x) => x.state === "building")) return;
+    const o = choice();
+    if (!o || projectDuration(o.project) <= 0) return;
+    const { project, ...how } = o, key = JSON.stringify(how);
+    if (last === s.project && finished === key) return; // (inside a compound clip the whole project is a new object each time)
+    const stop = new AbortController();
+    const done = makeReady(project, how, stop.signal, (part) => { if (getState().readyPart !== part) setState({ readyPart: part }); })
+      .then(() => { if (!stop.signal.aborted) { last = s.project; finished = key; failures = 0; } }, (e) => { failures++; console.warn("Preparing the export", e); })
+      .finally(() => { making = null; });
+    making = { stop, done };
+  }, 500);
 }
 
 /** A part-frame at the end still gets its frame, but 2383.00002 (a rounded length) is 2383 frames, not 2384. */
@@ -288,6 +402,146 @@ function encoderStep(venc, failed, limit = 60000) {
     }, 1000);
     venc.addEventListener("dequeue", next);
   });
+}
+
+const bytesOf = (b) => (b instanceof Uint8Array ? b : b ? new Uint8Array(b.buffer ?? b, b.byteOffset ?? 0, b.byteLength) : new Uint8Array(0));
+/** What the file says about the pictures: the codec's name and the colours. */
+const infoOf = ({ decoderConfig: d }) => {
+  const c = d.colorSpace;
+  return { codec: d.codec, ...(c ? { colorSpace: { primaries: c.primaries, transfer: c.transfer, matrix: c.matrix, fullRange: c.fullRange } } : {}) };
+};
+const wayName = (fast, opts) => (fast ? "native" : opts.encoder === "hardware" ? "browser-hardware" : "browser");
+
+/**
+ * Puts the packets of an export in order: new ones from the encoder, whole pieces from ready.js in between. New pieces
+ * are kept for the next export as soon as they're whole.
+ */
+class Pieces {
+  constructor(o) { Object.assign(this, o); this.packets = new Map(); this.next = 0; this.error = null; this.config = null; this.told = false; this.job = Promise.resolve(); this.saving = new Set(); }
+  put(n, data, key, meta) {
+    if (meta) this.sameSetup(meta.decoderConfig.description, infoOf(meta));
+    if (this.ready && n % this.ready.G === 0 && !key) { // this encoder starts groups where it likes: nothing can be joined
+      if (this.kept.size) throw new Error("The video encoder didn't start a new group");
+      this.loose = true;
+    }
+    this.packets.set(n, [data, key, meta]);
+    this.pump().catch(() => {});
+  }
+  /** Pieces only fit together when the encoder was set up the same way each time. */
+  sameSetup(config, info) {
+    this.info ||= info;
+    config = bytesOf(config);
+    this.config ||= config;
+    if (config.length !== this.config.length || config.some((v, i) => v !== this.config[i])) throw new Error("The pieces made in advance don't fit this export");
+  }
+  pump() { return (this.job = this.job.then(() => this.drain()).catch((e) => { this.error ||= e; throw this.error; })); }
+  async drain() {
+    const { ready, frames } = this;
+    while (this.next < frames) {
+      const k = ready ? Math.floor(this.next / ready.G) : -1;
+      if (this.kept.has(k)) {
+        const piece = await ready.read(k), first = this.next;
+        if (!piece) throw new Error("A piece made in advance can't be read");
+        this.sameSetup(piece.config, piece.info);
+        for (const [i, t] of piece.thumbs) this.drawn.add(first + i, t, piece.luma);
+        for (let i = 0; i < piece.packets.length; i++) await this.write(piece.packets[i], i === 0, first + i);
+        this.next += piece.packets.length;
+        continue;
+      }
+      const p = this.packets.get(this.next);
+      if (!p) return;
+      await this.write(p[0], p[1], this.next);
+      this.next++;
+      if (!ready) this.packets.delete(this.next - 1);
+      else if (this.next % ready.G === 0 || this.next === frames) this.keep(k);
+    }
+  }
+  write(data, key, n) {
+    const meta = this.told ? undefined : { decoderConfig: { ...this.info, codedWidth: this.width, codedHeight: this.height, ...(this.config?.length ? { description: this.config } : {}) } };
+    this.told = true;
+    return this.add(data, key, n, meta);
+  }
+  keep(k) {
+    const { ready, drawn } = this, first = k * ready.G, packets = [], thumbs = [];
+    for (let i = first; i < this.next; i++) { packets.push(this.packets.get(i)?.[0]); this.packets.delete(i); }
+    // The tiny copies for the check come from other threads, a moment after the packets.
+    if (this.loose) return;
+    const job = new Promise((r) => setTimeout(r, 300)).then(() => {
+      drawn.settle();
+      for (let i = 0; i < packets.length; i++) if (drawn.thumbs.has(first + i)) thumbs.push([i, drawn.thumbs.get(first + i)]);
+      return ready.keep(k, { config: this.config, info: this.info, packets, thumbs, luma: drawn.luma });
+    }).catch((e) => console.warn("keeping a piece", e)).finally(() => this.saving.delete(job));
+    this.saving.add(job);
+  }
+  async finish() {
+    await this.pump();
+    if (this.next < this.frames) throw new Error("The video encoder left pictures out");
+  }
+}
+
+/**
+ * Makes missing pieces of the export in advance until `signal` says stop. Returns the part of the video that is ready
+ * (0..1). Uses exactly the drawing and the encoder of a real export.
+ */
+export async function makeReady(project, opts, signal, onPart) {
+  const { cfg, configFor } = writerJob(project, opts);
+  const order = opts.encoder === "hardware" ? USUAL : (await rememberedOrder(cfg).catch(() => null)) || USUAL;
+  if (order[0] === "software") return 0;
+  const fast = order[0] === "native" && await hasNative(cfg);
+  const ready = await openReady(project, { ...cfg, way: wayName(fast, opts) });
+  if (!ready) return 0;
+  onPart?.(ready.part());
+  const todo = ready.missing();
+  const vcfg = fast || !todo.length ? null : await configFor(false);
+  if (!todo.length || signal.aborted || !(fast || vcfg)) return ready.part();
+  const usesCutout = [...project.main, ...(project.overlays || [])].some((x) => x.cutout?.mode === "person") || ((project.texts || []).some((x) => x.behind) && !project.main.every((x) => x.personMatte));
+  if (usesCutout && !(await loadCutout())) return ready.part();
+  const frames = frameCount(projectDuration(project), cfg.fps), decoders = new Map(), drawn = new Drawn(cfg.fps, frames);
+  const canvas = new OffscreenCanvas(cfg.width, cfg.height), ctx = canvas.getContext("2d");
+  const packets = new Map(), saving = [];
+  let config = null, info = null, native = null;
+  const pics = new Map(); // its own: the preview must never see them
+  try {
+    const packet = (data, key, n, meta) => {
+      if (meta) { config = bytesOf(meta.decoderConfig.description); info = infoOf(meta); }
+      if (n % ready.G === 0 && !key) throw new Error("The video encoder didn't start a new group");
+      packets.set(n, data);
+      const k = Math.floor(n / ready.G), first = k * ready.G, end = Math.min(frames, first + ready.G);
+      if (n !== end - 1) return;
+      const list = [];
+      for (let i = first; i < end; i++) { list.push(packets.get(i)); packets.delete(i); }
+      saving.push(new Promise((r) => setTimeout(r, 300)).then(() => {
+        drawn.settle();
+        const thumbs = [];
+        for (let i = first; i < end; i++) if (drawn.thumbs.has(i)) { thumbs.push([i - first, drawn.thumbs.get(i)]); drawn.thumbs.delete(i); }
+        return ready.keep(k, { config, info, packets: list, thumbs, luma: drawn.luma });
+      }).then(() => onPart?.(ready.part())).catch((e) => console.warn("making a piece", e)));
+    };
+    native = fast ? await openNative(cfg, drawn, packet) : new BrowserWriter(vcfg, cfg.fps, drawn, packet);
+    if (!native || signal.aborted || asked || renderLock.exporting) return ready.part();
+    renderLock.making = true; // the still preview needn't be drawn again and again meanwhile (touch() ends that at once)
+    for (const [j, k] of todo.entries()) {
+      if (j && k !== todo[j - 1] + 1) { decoders.forEach((d) => d?.close()); decoders.clear(); pics.clear(); }
+      for (let i = k * ready.G; i < Math.min(frames, (k + 1) * ready.G); i++) {
+      if (signal.aborted) return ready.part();
+      const t = i / cfg.fps;
+      await prepareFrame(project, t, decoders, null, [], 1, 1, pics);
+      if (signal.aborted) return ready.part();
+      if ([...decoders.values()].includes(null)) return ready.part(); // a file only the preview's own player can show
+      renderLock.exporting = true;
+      for (const [id, pic] of pics) exportFrames.set(id, pic);
+      try { drawFrame(ctx, project, t); } finally { exportFrames.clear(); renderLock.exporting = false; }
+      await native.encode(canvas, i % ready.G === 0, i);
+      }
+    }
+    await native.flush();
+  } finally {
+    native?.close();
+    renderLock.making = false;
+    decoders.forEach((d) => d?.close());
+    await Promise.all(saving);
+  }
+  return ready.part();
 }
 
 async function exportOnce(project, onProgress, signal, opts = {}) {
@@ -338,31 +592,52 @@ async function exportOnce(project, onProgress, signal, opts = {}) {
   const frames = frameCount(duration, fps);
   // opts.base = an earlier export of this project (a path), opts.ranges = [[from, to], ...] seconds that changed.
   const earlier = opts.base ? await openEarlier(opts.base, (opts.ranges || []).map(([a, b]) => [a - from, b - from]), { frames, fps, width, height }) : null;
-  const venc = new VideoEncoder({
+  const drawn = new Drawn(fps, frames);
+  // A part put into an earlier video needs pauses in the encoder: that stays with the browser's.
+  const cfg = { codec, width, height, fps, bitrate };
+  const smoothing = !!opts.smooth && opts.smooth.method !== "off";
+  // Pieces of this video that were made before (ready.js) are copied, only the others are drawn.
+  const fast = !!opts.native && !earlier && await hasNative(cfg);
+  const ready = opts.ready && !opts.software && !earlier && from === 0 && !smoothing && Number.isInteger(fps) ? await openReady(project, { ...cfg, way: wayName(fast, opts) }).catch(() => null) : null;
+  const kept = new Set();
+  if (ready) for (let k = 0; k * ready.G < frames; k++) if (ready.has(k)) kept.add(k);
+  if (kept.size && opts.state) opts.state.kept = true;
+  const lay = new Pieces({ ready, kept, frames, fps, drawn, codec, width, height,
+    add: async (data, key, n, meta) => {
+      if (queued > 96 * 2 ** 20) await writing;
+      muxer.addVideoChunkRaw(data, key ? "key" : "delta", Math.round((n * 1e6) / fps), Math.round(1e6 / fps), meta);
+    } });
+  const all = !!ready && kept.size * ready.G >= frames;
+  const packet = (data, key, n, meta) => lay.put(n, data, key, meta);
+  let native = fast && !all ? await openNative(cfg, drawn, packet) : null;
+  if (native && opts.state) opts.state.native = true;
+  if (ready && !fast && !all) native = new BrowserWriter(vcfg, fps, drawn, packet);
+  if (kept.size && !all && !native) throw new Error("The fast video encoder isn't available");
+  const venc = native || all ? null : new VideoEncoder({
     output: (chunk, meta) => {
       try { earlier?.check(meta?.decoderConfig); } catch (e) { encodeError ||= e; return; }
       muxer.addVideoChunk(chunk, meta);
     },
     error: (e) => (encodeError = e),
   });
-  venc.configure(vcfg);
+  venc?.configure(vcfg);
 
   const canvas = new OffscreenCanvas(width, height);
   const ctx = canvas.getContext("2d");
-  const drawn = new Drawn(fps, frames);
-  if (opts.made) Object.assign(opts.made, { frames, fps, from, drawn, copied: earlier ? earlier.fresh.reduce((n, x) => n + !x, 0) : 0 });
-  // The audio is mixed first and encoded alongside the video (a little ahead of it), so the file can be
-  // written out as it goes instead of holding every video frame until the audio is ready.
+  if (opts.made) Object.assign(opts.made, { writer: native ? native.name : all ? "made in advance" : "browser", frames, fps, from, drawn, copied: kept.size ? Math.min(frames, kept.size * ready.G) : earlier ? earlier.fresh.reduce((n, x) => n + !x, 0) : 0 });
+  // The audio is mixed while the first pictures are drawn, then encoded alongside the video (a little ahead of it),
+  // so the file can be written out as it goes.
   const a0 = Math.round(from * 48000);
-  let aenc = null, audioAt = a0, mix = null;
+  let aenc = null, audioAt = a0, mix = null, L, R, mixError = null, mixing = null;
   if (audio) {
-    mix = await mixAudio(project, 48000, 2);
+    const mixNow = () => mixAudio(project, 48000, 2, [from, from + duration]);
+    const whole = sound?.project === project && from === 0 && duration === projectDuration(project);
+    mixing = (whole ? sound.mix.catch(mixNow) : mixNow()).then((m) => { mix = m; L = m.getChannelData(0); R = m.getChannelData(1); }, (e) => { mixError = e; });
     aenc = new AudioEncoder({ output: (chunk, meta) => muxer.addAudioChunk(chunk, meta), error: (e) => (encodeError = e) });
     aenc.configure(audio.cfg);
   }
-  const L = mix?.getChannelData(0), R = mix?.getChannelData(1);
   const encodeAudioUntil = (sec) => {
-    if (!aenc) return;
+    if (!aenc || !mix) return;
     const end = Math.min(mix.length, a0 + Math.ceil(Math.min(sec, duration) * 48000));
     const block = 4800;
     while (audioAt < end) {
@@ -389,8 +664,18 @@ async function exportOnce(project, onProgress, signal, opts = {}) {
       if (signal?.aborted) throw new DOMException("Export cancelled", "AbortError");
       if (encodeError) throw encodeError;
       if (writeError) throw writeError;
+      if (mixError) throw mixError;
+      if (lay.error) throw lay.error;
       const t = from + i / fps;
       encodeAudioUntil(i / fps + 1);
+      if (ready && kept.has(Math.floor(i / ready.G))) {
+        i += ready.G - 1;
+        decoders.forEach((d) => d?.close()); // the next picture is somewhere else in the clips
+        decoders.clear(); exportFrames.clear();
+        if (!native) await lay.pump();
+        onProgress?.(Math.min(1, (i + 1) / frames) * 0.99);
+        continue;
+      }
       if (queued > 96 * 2 ** 20) await writing; // the disk is behind: let it catch up
       if (earlier && !earlier.fresh[i]) { // unchanged: the picture is copied from the earlier video
         if (i && earlier.fresh[i - 1]) await venc.flush();
@@ -402,9 +687,14 @@ async function exportOnce(project, onProgress, signal, opts = {}) {
         continue;
       }
       const ahead = [];
-      for (let j = 1; j <= EXPORT_COPIES && i + j < frames; j++) if (!earlier || earlier.fresh[i + j]) ahead.push(from + (i + j) / fps);
+      for (let j = 1; j <= EXPORT_COPIES && i + j < frames; j++) if ((!earlier || earlier.fresh[i + j]) && !(ready && kept.has(Math.floor((i + j) / ready.G)))) ahead.push(from + (i + j) / fps);
       await prepareFrame(project, t, decoders, smooth, ahead, htmlScale, EXPORT_COPIES);
       drawFrame(ctx, project, t);
+      if (native) {
+        await native.encode(canvas, i % (fps * 2) === 0, i);
+        onProgress?.((i + 1) / frames * 0.99);
+        continue;
+      }
       if (encodeError || venc.state === "closed") throw encodeError || new Error("The video encoder stopped");
       const frame = new VideoFrame(canvas, { timestamp: Math.round((i * 1e6) / fps), duration: Math.round(1e6 / fps) });
       venc.encode(frame, { keyFrame: i % (fps * 2) === 0 || (!!earlier && i > 0 && !earlier.fresh[i - 1]) });
@@ -413,8 +703,18 @@ async function exportOnce(project, onProgress, signal, opts = {}) {
       while (venc.encodeQueueSize > 8) await encoderStep(venc, () => encodeError);
       onProgress?.((i + 1) / frames * 0.99);
     }
-    await venc.flush();
+    await (native || venc)?.flush();
+    if (native || all) await lay.finish();
+    if (opts.made) opts.made.saved = Promise.all(lay.saving);
+    drawn.settle();
+    await mixing;
+    if (mixError) throw mixError;
+  } catch (e) {
+    if (aenc && aenc.state !== "closed") aenc.close();
+    throw e;
   } finally {
+    native?.close();
+    if (venc && venc.state !== "closed") venc.close();
     renderLock.exporting = false;
     decoders.forEach((d) => d?.close());
     exportFrames.clear();
@@ -463,11 +763,14 @@ export function wavBlob(buf) {
 export async function exportFrame(project, t) {
   const canvas = new OffscreenCanvas(project.width, project.height);
   const decoders = new Map();
+  asked++;
+  await stopReady();
   renderLock.exporting = true;
   try {
     await prepareFrame(project, t, decoders);
     drawFrame(canvas.getContext("2d"), project, t);
   } finally {
+    asked--;
     renderLock.exporting = false;
     decoders.forEach((d) => d?.close());
     exportFrames.clear();

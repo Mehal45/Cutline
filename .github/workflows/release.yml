@@ -30,6 +30,13 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
+      # The fast video writer (native/encoder, Rust): Windows only. Without it exports still work, only slower.
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo build --release --locked --manifest-path native/encoder/Cargo.toml
+          mkdir -p desktop/bin
+          cp native/encoder/target/release/cutline_encoder.dll desktop/bin/cutline-encoder.node
       - run: npm run ${{ matrix.script }}
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"

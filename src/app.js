@@ -4,7 +4,7 @@ import {
   useStore, getState, setState, edit, checkpoint, editLive, undo, redo, projectDuration, isSelected, select, findItem,
 } from "./store.js";
 import {
-  drawFrame, frameStatus, syncMedia, framesReady, renderLock, activeClips, activeOverlays, itemBounds, hitTest, transformAt, TRANSITIONS,
+  drawFrame, frameStatus, syncMedia, framesReady, renderLock, activeClips, activeOverlays, itemBounds, hitTest, transformAt,
 } from "./engine.js";
 import {
   clock, play, pause, togglePlay, seek, toast, importFiles, addMediaToTimeline, splitAtPlayhead, deleteSelection,
@@ -15,8 +15,8 @@ import { checkExport } from "./export-check.js";
 import { fileMedia } from "./export-update.js";
 import { SourceViewer, toggleSource, stepSource, markSource, addFromSource } from "./ui/source.js";
 import { hasKeys, setKey, setStatic } from "./keyframes.js";
-import { exportMp4, exportWav, exportFrame, supportedCodecs, VIDEO_CODECS, QUALITY, bitrateFor } from "./export.js";
-import { transcribe, wordsToCaptions, CAPTION_MODELS } from "./captions.js";
+import { prepareSound, prepareExports, readyWhenIdle, stopReady, exportMp4, exportWav, exportFrame, supportedCodecs, VIDEO_CODECS, QUALITY, bitrateFor } from "./export.js";
+import { transcribe, wordsToCaptions, CAPTION_MODELS, DEFAULT_CAPTION_MODEL } from "./captions.js";
 import { html, fmt, Field, Icon, Slider, secs, NumInput } from "./ui/kit.js";
 import { startProxies, setProxyMode } from "./proxy.js";
 import { rootProject, createCompound } from "./compound.js";
@@ -24,7 +24,9 @@ import { Inspector } from "./ui/inspector.js";
 import { Home } from "./ui/home.js";
 import { Timeline, dragGesture, setToggle } from "./ui/timeline.js";
 import { MaskHandles, CropBox } from "./ui/mask.js";
-import { ShapesTab } from "./ui/shapes.js";
+import { ShapesTab, StickersTab } from "./ui/shapes.js";
+import { TransitionPicker } from "./ui/motion-picker.js";
+import { STICKER_GROUPS, isSticker } from "./stickers.js";
 import { SettingsDialog } from "./ui/settings.js";
 import { UpdateBar, startUpdateChecks } from "./ui/updates.js";
 import { cacheGet, cacheSet, mediaKey } from "./cache.js";
@@ -74,7 +76,7 @@ function startRenderLoop(canvas) {
   let raf, held = 0, lastDraw = 0;
   const tick = (now) => {
     raf = requestAnimationFrame(tick);
-    if (renderLock.exporting) return;
+    if (renderLock.exporting || renderLock.making) return;
     const s = getState();
     // Preview frame rate (while playing): skip screen refreshes to draw at most previewFps frames a second.
     const fps = s.previewFps || 60;
@@ -227,6 +229,7 @@ function Header({ onExport, onShortcuts }) {
 const LIB_TABS = [
   ["media", "Media", "film"],
   ["elements", "Elements", "shapes"],
+  ["stickers", "Stickers", "smile"],
   ["shapes", "Shapes", "triangle"],
   ["audio", "Audio", "music"],
   ["text", "Text", "type"],
@@ -241,7 +244,8 @@ const SUB_NAV = {
   media: [["library", "Library"], ["kits", "My kits"]],
   elements: [["mine", "My elements"]],
   shapes: [["basic", "Shapes"], ["arrows", "Arrows"]],
-  audio: [["music", "Music & sounds"], ["tts", "Text to speech"], ["mine", "My presets"]],
+  stickers: STICKER_GROUPS,
+  audio: [["music", "Music"], ["sounds", "Sound effects"], ["tts", "Text to speech"], ["mine", "My presets"]],
   text: [["mine", "My presets"], ["add", "Add text"], ["three", "3D text"], ["presets", "Text presets"], ["captions", "Auto captions"]],
   effects: EFFECT_CATEGORIES.map((c, i) => [String(i), c]),
   transitions: [["all", "Transitions"]],
@@ -269,6 +273,7 @@ function LeftPanel() {
       <div class="libcontent">
         ${tab === "media" && (sub === "kits" ? html`<${MediaKitsTab} />` : html`<${MediaTab} />`)}
         ${tab === "elements" && html`<${ElementsTab} />`}
+        ${tab === "stickers" && html`<${StickersTab} part=${sub} />`}
         ${tab === "shapes" && html`<${ShapesTab} part=${sub} />`}
         ${tab === "audio" && (sub === "mine" ? html`<${AudioPresetsTab} />` : html`<${AudioTab} part=${sub} />`)}
         ${tab === "text" && (sub === "captions" ? html`<${CaptionsForm} />` : html`<${TextTab} part=${sub} />`)}
@@ -367,13 +372,9 @@ function TransitionsTab() {
   const [dur, setDur] = useState(() => lastDur("transition", 0.6));
   return html`<div>
     <p class="muted">Select a ◆ cut or a clip, then pick a transition. With nothing selected it goes on the cut nearest the playhead.</p>
-    <div class="grid2">
-      ${Object.entries(TRANSITIONS).map(([k, label]) => html`<button key=${k} class="tr-tile" onClick=${() => applyTransition(k, dur)}>
-        <span class=${"tr-icon tr-" + k}></span>${label}
-      </button>`)}
-    </div>
     <${Slider} label="Duration" value=${dur} min=${0.1} max=${3} step=${0.05} format=${secs} onChange=${(v) => { setDur(v); rememberDur("transition", v); }} />
     <button class="wide" onClick=${() => applyTransition("crossfade", dur, true)}>Cross fade every cut</button>
+    <${TransitionPicker} onPick=${(k) => applyTransition(k, dur)} />
   </div>`;
 }
 
@@ -691,7 +692,7 @@ function TransformOverlay({ rect }) {
           }}>
         ${single && ["nw", "ne", "sw", "se"].map((c) => html`<div key=${c} class=${"knob " + c}
           onPointerDown=${(e) => startScale(e, kind, item)} />`)}
-        ${single && item.shape && ["n", "s", "e", "w"].map((c) => html`<div key=${c} class=${"knob " + c} title=${`Drag to stretch the ${c === "n" || c === "s" ? "height" : "width"}`}
+        ${single && item.shape && !isSticker(item.shape.type) && ["n", "s", "e", "w"].map((c) => html`<div key=${c} class=${"knob " + c} title=${`Drag to stretch the ${c === "n" || c === "s" ? "height" : "width"}`}
           onPointerDown=${(e) => startStretch(e, item, c)} />`)}
         ${single && kind === "text" && !item.shape && !(PHONE && item.oneLine) && ["w", "e"].map((c) => html`<div key=${c} class=${"knob " + c} title="Drag to make the text box wider or narrower (wider = fewer lines)"
           onPointerDown=${(e) => startBoxWidth(e, item)} />`)}
@@ -787,7 +788,7 @@ function CaptionsDialog({ onClose }) {
 }
 
 function CaptionsBody({ onDone, inline }) {
-  const [model, setModel] = useState(Object.keys(CAPTION_MODELS)[0]);
+  const [model, setModel] = useState(DEFAULT_CAPTION_MODEL);
   const [language, setLanguage] = useState("english");
   const [status, setStatus] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -799,7 +800,8 @@ function CaptionsBody({ onDone, inline }) {
       const chunks = await transcribe(project, { model, language }, (p) => setStatus(
         p.stage === "audio" ? "Extracting audio…"
           : p.stage === "download" ? `Downloading model (first time only)… ${Math.round(p.progress || 0)}%`
-          : "Transcribing… this can take a while for long videos",
+          : p.stage === "listen" ? "Finding the speech…"
+          : `Writing down the words… ${Math.round(p.progress || 0)}%`,
       ));
       const caps = wordsToCaptions(chunks);
       if (!caps.length) { setStatus("No speech found."); setBusy(false); return; }
@@ -819,7 +821,7 @@ function CaptionsBody({ onDone, inline }) {
         ${Object.entries(CAPTION_MODELS).map(([k, v]) => html`<option value=${k}>${v}</option>`)}
       </select>
     <//>
-    ${!model.endsWith(".en") && html`<${Field} label="Language">
+    ${html`<${Field} label="Language">
       <select value=${language} onChange=${(e) => setLanguage(e.target.value)} disabled=${busy}>
         ${["english", "hindi", "spanish", "french", "german", "portuguese", "japanese", "korean", "chinese", "arabic", "russian", "italian"].map((l) => html`<option value=${l}>${l[0].toUpperCase() + l.slice(1)}</option>`)}
       </select>
@@ -840,6 +842,19 @@ function sizeFor(project, p) {
   return { width: even(project.width * k), height: even(project.height * k) };
 }
 
+/** What Export would make right now with the remembered settings (null = nothing to prepare). */
+function exportChoice() {
+  const s = appSettings(), p = getState().project;
+  let smooth = "off"; try { smooth = localStorage.getItem("cutline.smoothMotion") || "off"; } catch { /* default */ }
+  if (s.encoder === "software" || smooth !== "off") return null;
+  return { project: rootProject(), ...sizeFor(p, s.exportRes === "project" ? Math.min(p.width, p.height) : s.exportRes), fps: s.exportFps === "project" ? p.fps : s.exportFps,
+    codec: s.exportCodec || "avc", quality: s.exportQuality || "high", customKbps: s.exportKbps || 40000, encoder: s.encoder || "auto" };
+}
+if (!HEADLESS) {
+  prepareExports(() => (appSettings().encoder === "auto" ? exportChoice() : null));
+  readyWhenIdle(() => (appSettings().prepareExport ? exportChoice() : null));
+}
+
 function ExportDialog({ onClose }) {
   const p = getState().project;
   const [progress, setProgress] = useState(0);
@@ -858,6 +873,8 @@ function ExportDialog({ onClose }) {
   const [blur, setBlur] = useState(() => { try { return +(localStorage.getItem("cutline.motionBlur") ?? 0); } catch { return 0; } });
   const [support, setSupport] = useState(null);
   const abort = useRef(null);
+  const readyPart = useStore((s) => s.readyPart) || 0;
+  useEffect(() => { if (desktop?.readyList) prepareSound(rootProject()); return () => prepareSound(null); }, []);
   useEffect(() => { if (PHONE && url) document.querySelector(".modal .result")?.scrollIntoView({ block: "start", behavior: "smooth" }); }, [url]);
   // Quick review copy: about 960 px on the long side and a small file (HTML layers are drawn at that size too).
   const [draft, setDraft] = useState(false);
@@ -900,14 +917,15 @@ function ExportDialog({ onClose }) {
       await loadProjectFonts(getState().project);
       if (part && length <= 0) throw new Error("The end of the part must come after its start.");
       const o = { ...size, fps, codec, quality: q, customKbps, encoder, software: encoder === "software", smooth: { method: smooth, blur },
-        made, ...(part && into ? { base: into, ranges: [range] } : part ? { from: range[0], to: range[1] } : {}) };
+        made, ready: !draft && !part && appSettings().prepareExport, ...(part && into ? { base: into, ranges: [range] } : part ? { from: range[0], to: range[1] } : {}) };
       const clock = (s) => fmt(s).replace(/\.\d+$/, "").replace(":", "m") + "s";
       const name = projectName() + (part && !into ? ` (${clock(range[0])}-${clock(range[1])})` : "") + (draft ? " (review copy)" : "");
       if (desktop?.exportBegin) {
         // Desktop: choose where to save first, then the video is written straight into that file.
         const file = await desktop.exportBegin(name + ".mp4");
         if (!file) { setPhase("idle"); return; }
-        o.sink = { write: (d, p) => desktop.exportWrite(file.id, d, p), close: async () => { file.path = (await desktop.exportEnd(file.id)) || file.path; } };
+        await stopReady(); // it went on while the name was being chosen
+        o.sink = { write: (d, p) => desktop.exportWrite(file.id, d, p), restart: () => desktop.exportRestart?.(file.id), close: async () => { file.path = (await desktop.exportEnd(file.id)) || file.path; } };
         try { await exportMp4(rootProject(), step, abort.current.signal, o); }
         catch (err) { await desktop.exportEnd(file.id, true); throw err; }
         setSaved(file.path);
@@ -949,6 +967,7 @@ function ExportDialog({ onClose }) {
     ${part && desktop?.pickVideo && html`<label class="check" title="Makes the whole video again in a fraction of the time: only this part is drawn, the rest is copied from the earlier file. Use the same size, frame rate and format as before.">
       <input type="checkbox" checked=${!!into} disabled=${busy} onChange=${async (e) => setInto(e.target.checked ? await desktop.pickVideo() : null)} />
       ${into ? `Put this part into ${into.split(/[\\/]/).pop()}` : "Put this part into an earlier export…"}</label>`}
+    ${readyPart > 0 && !busy && !draft && !part && appSettings().prepareExport && html`<p class="muted">${readyPart >= 1 ? "This video is already prepared: exporting takes only a moment." : `${Math.floor(readyPart * 100)}% of this video is already prepared.`}</p>`}
     <div class="grid2">
       <${Field} label="Resolution">
         <select value=${draft ? "draft" : res} disabled=${busy || draft} onChange=${(e) => setRes(+e.target.value)}>
@@ -1274,10 +1293,12 @@ async function runHeadless() {
       await desktop.exportEnd(job.exportId);
       h.progress(1); h.done(null); return;
     }
-    opts.sink = { write: (d, pos) => desktop.exportWrite(job.exportId, d, pos), close: () => desktop.exportEnd(job.exportId) };
+    opts.sink = { write: (d, pos) => desktop.exportWrite(job.exportId, d, pos), restart: () => desktop.exportRestart?.(job.exportId), close: () => desktop.exportEnd(job.exportId) };
     if (opts.encoder === "software") opts.software = true;
     const made = {};
     await exportMp4(p, (x) => h.progress(x), null, { ...opts, made });
+    h.say("WRITER " + made.writer);
+    if (opts.ready) { await made.saved; h.say(`JOINED ${made.copied} of ${made.frames} frames were made in advance`); }
     if (opts.base) h.say(`UPDATED ${made.frames - made.copied} of ${made.frames} frames drawn again, ${made.copied} copied`);
     if (opts.check !== false) { // the finished file is opened again and compared with what was drawn
       const r = await checkExport(fileMedia(job.part), made);

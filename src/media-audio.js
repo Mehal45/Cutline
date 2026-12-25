@@ -3,6 +3,7 @@ import { loudnessGain } from "./audiofx.js";
 import { byteSource, decodeBigAudio } from "./bigfile.js";
 
 const decoded = new Map(); // mediaId -> Promise<AudioBuffer | null>
+const done = new Set(); // mediaIds whose whole sound is ready
 const levels = new Map(); // mediaId -> gain (computed once per file)
 
 export function decodeMedia(media) {
@@ -23,7 +24,35 @@ export function decodeMedia(media) {
       }
     })());
   }
-  return decoded.get(media.id);
+  const job = decoded.get(media.id);
+  job.then(() => done.add(media.id));
+  return job;
+}
+
+/** Recordings whose sound is read a piece at a time (so only the used part needs decoding). */
+async function inPieces(media) {
+  if (/\.(mkv|webm)$/i.test(media.name) && media.path && window.cutlineDesktop?.scan) return true;
+  return /\.(mkv|webm|mp4|m4v|mov)$/i.test(media.name) && (await byteSource(media).then((s) => s.size).catch(() => 0)) > (globalThis.CUTLINE_LAZY_BYTES ?? 512e6);
+}
+
+/**
+ * The sound of just the parts of a file that are used: ranges = [[from, to], ...] seconds. Returns a function
+ * (from) => AudioBuffer | null; a buffer's `from` is where it starts in the file. An hour-long recording with two
+ * minutes used takes a moment instead of many seconds.
+ */
+export async function decodeParts(media, ranges) {
+  const whole = async () => { const buf = await decodeMedia(media); return () => buf; };
+  if (done.has(media.id) || !(await inPieces(media))) return whole();
+  const merged = [];
+  for (const [a, b] of [...ranges].sort((x, y) => x[0] - y[0])) {
+    const last = merged.at(-1);
+    if (last && a - last[1] < 3) last[1] = Math.max(last[1], b); else merged.push([Math.max(0, a), b]);
+  }
+  try {
+    const bufs = [];
+    for (const r of merged) bufs.push(await decodeBigAudio(media, r));
+    return (from) => bufs[merged.findIndex(([a, b]) => from >= a - 1e-3 && from <= b)] ?? null;
+  } catch (e) { console.warn("audio part", media.name, e); return whole(); }
 }
 
 /** Loudness-levelling gain for a whole file; null until it has been measured (measuring starts on first ask). */

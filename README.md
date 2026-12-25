@@ -51,7 +51,9 @@ Finished videos are in your gallery, in **Movies › Cutline**. Pinch to zoom th
 
 - **Multi-track:** a main video track plus picture-in-picture layers, audio tracks (music, voice-overs) and timeline effects
 - **Keyframes** for position, scale, rotation, opacity, volume, colour, effect strength and masks, with a curve editor
-- **57 GPU effects, 20 filters, 14 colour adjustments and 25 transitions**, all live in the preview
+- **83 GPU effects, 32 filters, 14 colour adjustments and 67 transitions**, all live in the preview
+- **85 in and out animations and 38 constant ones** for clips and texts: whole, letter by letter, word by word or line by line
+- **Built-in library:** 14 music tracks, 32 sound effects (made for Cutline, free to use in any video) and 53 animated stickers
 - **Background removal** for people, plus a **chroma key** (green screen)
 - **Auto-captions** (Whisper) and **text-to-speech** with 16 natural voices (Kokoro), both on-device
 - **Voice cleanup** (reduce noise, enhance voice, level loudness) and **13 voice effects** (chipmunk, robot, telephone…)
@@ -87,10 +89,10 @@ Finished videos are in your gallery, in **Movies › Cutline**. Pinch to zoom th
 - **Compound clips:** select clips, layers and texts and press **Alt+G** (or right-click › Create compound clip) to pack them into one clip you can trim, speed up, move and add effects to. Double-click it to edit what's inside (◂ Back returns), nest them as deep as you like, reuse them from the library, or **Break apart** to unpack
 - **Long recordings of any size:** multi-GB OBS recordings (MKV or MP4) are read a piece at a time, so they export quickly, with their sound, without loading the whole file into memory
 - **Opening projects:** double-click a `.cutline` file (or Open with › Cutline) to open it
-- **Text animations and transitions** include Rise and Soft zoom (titles and captions), plus Zoom push, Zoom pull and Whip transitions
 - **Smooth motion export:** export 60 fps recordings at 90 or 120 fps with GPU motion interpolation (or frame blending), plus optional light motion blur (both off by default); also smooths slow motion
 - **Lower under voice:** music gets quieter by itself while someone talks, and follows the voice when you move or cut clips
 - **Markers:** name points on the time ruler (Shift+M), jump between them, split everything at one
+- **Export prepared while you edit** (Windows, Mac and Android): in quiet moments Cutline already makes the finished pieces of your video, so Export only has to join them: a 5 minute 1080p60 video in about 7 seconds instead of 2½ minutes on a Windows PC. After a change only the pieces it touches are made again. Uses up to 8 GB of disk space (1.5 GB on a phone); switch it off in Settings › Export
 - **Update an earlier export:** change a few seconds and put only that part into the video you exported before; the rest is copied without quality loss
 - **Checked exports:** the finished file is opened again and compared with the timeline; anything wrong is marked for you
 - **Export** H.264, HEVC, AV1 or VP9 MP4 up to 4K 120 fps at any bitrate (e.g. 40,000 kbps), plus WAV audio and PNG stills
@@ -197,9 +199,12 @@ Project fields added in 1.25: `tiltX` / `tiltY` / `perspective` (3D tilt, keyfra
 |---|---|
 | `src/store.js` | Project model (seconds): main track, texts, layers, audio, timeline effects; undo/redo snapshots |
 | `src/keyframes.js` | Keyframe values, easing curves (Bézier), splitting |
+| `src/animations.js`, `src/transitions.js` | In, out and constant animations; the newer transitions |
+| `src/native-encoder.js`, `desktop/encoder.cjs`, `native/encoder` | Fast export on Windows: the graphics card's encoder, driven from Rust |
 | `src/fx.js` | GPU colour grading, filters, chroma key and the effect catalogue (WebGL2) |
 | `src/text3d.js` | 3D text: letters as bevelled 3D shapes, materials, light, per-letter motion (WebGL2) |
 | `src/phone.js`, `src/phone.css` | Phone layout and touch |
+| `src/ready.js`, `src/export-method.js` | Export pieces made in advance; which way of writing is quickest on this computer |
 | `src/audiofx.js`, `src/voice-worklet.js` | Volume, fades, voice cleanup and voice effects (Web Audio + AudioWorklet), shared by preview and export |
 | `src/segment.js` | Background removal for people (MediaPipe selfie segmenter) |
 | `src/tts.js`, `src/tts-worker.js` | Text-to-speech (Kokoro-82M via kokoro-js) |

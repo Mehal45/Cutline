@@ -53,10 +53,10 @@ const MAIN = [
   ["Library", "film", lib("media")],
 ];
 const GROUPS = {
-  audio: [["Sounds", "music", addSounds], ["Text to speech", "mic", lib("audio", "tts")], ["My presets", "bookmark", lib("audio", "mine")]],
+  audio: [["Your sounds", "folder-open", addSounds], ["Music", "music", lib("audio", "music")], ["Sound effects", "volume-2", lib("audio", "sounds")], ["Text to speech", "mic", lib("audio", "tts")], ["My presets", "bookmark", lib("audio", "mine")]],
   text: [["Add text", "type", newText], ["3D text", "box", lib("text", "three")], ["Styles", "palette", lib("text", "presets")],
     ["Captions", "captions", lib("captions")], ["My presets", "bookmark", lib("text", "mine")]],
-  overlay: [["Add overlay", "image-plus", addLayers], ["Shapes", "triangle", lib("shapes", "basic")], ["Arrows", "move-up-right", lib("shapes", "arrows")], ["My elements", "shapes", lib("elements")]],
+  overlay: [["Add overlay", "image-plus", addLayers], ["Stickers", "smile", lib("stickers")], ["Shapes", "triangle", lib("shapes", "basic")], ["Arrows", "move-up-right", lib("shapes", "arrows")], ["My elements", "shapes", lib("elements")]],
 };
 
 function toolsFor(sel, project) {
@@ -103,7 +103,7 @@ export function PhoneTools() {
   </nav>`;
 }
 
-const LIB_TITLES = { media: "Library", elements: "My elements", shapes: "Shapes", audio: "Audio", text: "Text", effects: "Effects", transitions: "Transitions", captions: "Captions", filters: "Filters", adjust: "Adjust" };
+const LIB_TITLES = { media: "Library", elements: "My elements", stickers: "Stickers", shapes: "Shapes", audio: "Audio", text: "Text", effects: "Effects", transitions: "Transitions", captions: "Captions", filters: "Filters", adjust: "Adjust" };
 export function PhoneSheet({ Library }) {
   const panel = useStore((s) => s.sheet), t = useStore((s) => s.phoneTool), tab = useStore((s) => s.libTab) || "media";
   const sel = useStore((s) => s.selection), project = useStore((s) => s.project);

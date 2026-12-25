@@ -13,55 +13,10 @@ import { needsLiveRoute, routeLive, isRouted } from "./audiofx.js";
 import { levelFor } from "./media-audio.js";
 import { duckGain } from "./duck.js";
 import { meanSpeed, sourceAt, rateAt } from "./speed.js";
-
-// ---------- easing + animation presets (pure functions of time) ----------
-
-const ease = {
-  linear: (x) => x,
-  out: (x) => 1 - Math.pow(1 - x, 3),
-  in: (x) => x * x * x,
-  back: (x) => 1 + 2.70158 * Math.pow(x - 1, 3) + 1.70158 * Math.pow(x - 1, 2),
-};
-
-export const ANIMATIONS = {
-  none: { label: "None" },
-  fade: { label: "Fade" },
-  slideUp: { label: "Slide up" },
-  slideDown: { label: "Slide down" },
-  zoom: { label: "Zoom" },
-  rise: { label: "Rise (from bottom)" },
-  softZoom: { label: "Soft zoom" },
-  pop: { label: "Pop" },
-  typewriter: { label: "Typewriter", textOnly: true },
-};
-
-/**
- * Returns {alpha, dx, dy, scale, reveal} for an element at local time `lt` of total `dur`.
- * `anim` = { in: {type, dur}, out: {type, dur} }. dx/dy are in canvas fractions.
- */
-export function animState(anim, lt, dur) {
-  const s = { alpha: 1, dx: 0, dy: 0, scale: 1, reveal: 1 };
-  const apply = (a, p, entering) => {
-    if (!a || a.type === "none") return;
-    const e = ease.out(p);
-    const k = 1 - e; // 1 at the far end of the animation, 0 when settled
-    switch (a.type) {
-      case "fade": s.alpha *= e; break;
-      case "slideUp": s.dy += (entering ? 0.08 : -0.08) * k; s.alpha *= e; break;
-      case "slideDown": s.dy += (entering ? -0.08 : 0.08) * k; s.alpha *= e; break;
-      case "zoom": s.scale *= 0.6 + 0.4 * e; s.alpha *= e; break;
-      // Rises from the bottom of the screen with a strong ease-out (titles); a.dist overrides the distance.
-      case "rise": { const q = 1 - Math.pow(1 - p, 3); s.dy += (entering ? 1 : -1) * (a.dist ?? 0.5) * (1 - q); s.alpha *= Math.min(1, p * 2.5); break; }
-      // Grows slightly into place while fading in (captions).
-      case "softZoom": s.scale *= 0.88 + 0.12 * e; s.alpha *= e; break;
-      case "pop": s.scale *= entering ? ease.back(p) : e; break;
-      case "typewriter": if (entering) s.reveal = p; else s.alpha *= e; break;
-    }
-  };
-  if (anim?.in && anim.in.type !== "none" && lt < anim.in.dur) apply(anim.in, clamp01(lt / anim.in.dur), true);
-  if (anim?.out && anim.out.type !== "none" && lt > dur - anim.out.dur) apply(anim.out, clamp01((dur - lt) / anim.out.dur), false);
-  return s;
-}
+import { isSticker, drawSticker } from "./stickers.js";
+import { ANIMATIONS, LOOPS, animState, letterStates, scrambled } from "./animations.js";
+import { HELPERS, MORE_TRANSITIONS } from "./transitions.js";
+export { ANIMATIONS, LOOPS };
 
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
 
@@ -70,7 +25,7 @@ const clamp01 = (x) => Math.max(0, Math.min(1, x));
 const elements = new Map(); // segId -> HTMLVideoElement | HTMLImageElement
 
 // While exporting, the export owns the media elements; the live preview must not seek them.
-export const renderLock = { exporting: false };
+export const renderLock = { exporting: false, making: false }; // making: src/export.js makeReady
 
 /** segId -> VideoFrame supplied by the exporter's decoders (used instead of <video>). */
 export const exportFrames = new Map();
@@ -380,7 +335,7 @@ function movesAt(item, lt, isText) {
   const d = (SHUTTER * item.motionBlur) / 2;
   const at = (t) => {
     const a = animState(item.anim, t, item.dur), tr = wiggled(item, transformAt(item, t, isText), t);
-    return [tr.x + a.dx, tr.y + a.dy, a.scale * tr.scale, tr.rotation / 90, valueAt(item, "tiltX", t, 0) / 90, valueAt(item, "tiltY", t, 0) / 90];
+    return [tr.x + a.dx, tr.y + a.dy, a.scale * tr.scale, (tr.rotation + a.rot) / 90, a.sx, a.sy, (valueAt(item, "tiltX", t, 0) + a.tx) / 90, (valueAt(item, "tiltY", t, 0) + a.ty) / 90];
   };
   const p = at(Math.max(0, lt - d)), q = at(Math.min(item.dur - 1e-4, lt + d));
   return p.some((v, i) => Math.abs(v - q[i]) > 0.0007);
@@ -434,7 +389,7 @@ function drawVisual(ctx, project, item, lt, W, H) {
   if (!media || media.kind === "audio") return;
   // During export a decoded VideoFrame may stand in for the <video> element.
   const el = media.kind === "compound" ? renderCompound(project, item, media, sourceAt(item, lt), W, H)
-    : exportFrames.get(item.id) || (media.kind === "html" ? htmlPreview(item, media, lt) : elementFor(item, media));
+    : exportFrames.get(item.id) || (standIn.has(item.id) && stills.get(item.id)?.pic) || (media.kind === "html" ? htmlPreview(item, media, lt) : elementFor(item, media));
   if (!el) return;
   if (el instanceof HTMLVideoElement && el.readyState < 2) frameStatus.loading = true; // still opening the file
   const [sw, sh] = sizeOf(el, media);
@@ -452,13 +407,21 @@ function drawVisual(ctx, project, item, lt, W, H) {
   const src = (item.cutout?.mode === "matte" ? matteCutout(item, own, matteFor(project, item, lt), sw, sh)
     : item.cutout?.mode && cutoutFrame(item, own, sw, sh)) || own;
   // 3D tilt (degrees, keyframeable): the item is drawn flat on its own layer, then tilted on the GPU.
-  const tiltX = valueAt(item, "tiltX", lt, item.tiltX || 0), tiltY = valueAt(item, "tiltY", lt, item.tiltY || 0);
+  const tiltX = valueAt(item, "tiltX", lt, item.tiltX || 0) + a.tx, tiltY = valueAt(item, "tiltY", lt, item.tiltY || 0) + a.ty;
   const tilted = Math.abs(tiltX) > 0.01 || Math.abs(tiltY) > 0.01;
   const target = fx || tilted ? layer(W, H) : ctx;
   const place = (c) => {
     c.translate(tr.x * W + a.dx * W, tr.y * H + a.dy * H);
-    c.rotate((tr.rotation * Math.PI) / 180);
-    c.scale(a.scale * tr.scale * (item.flipH ? -1 : 1), a.scale * tr.scale * (item.flipV ? -1 : 1));
+    c.rotate(((tr.rotation + a.rot) * Math.PI) / 180);
+    c.scale(a.sx * a.scale * tr.scale * (item.flipH ? -1 : 1), a.sy * a.scale * tr.scale * (item.flipV ? -1 : 1));
+  };
+  /** Wipe animations: only the part of the item inside the cut shows. */
+  const cut = (c) => {
+    if (!a.wipe) return;
+    const m = c.getTransform();
+    place(c);
+    wipePath(c, a.wipe, (-sw * fit) / 2 + sx * fit, (-sh * fit) / 2 + sy * fit, cw * fit, ch * fit);
+    c.setTransform(m);
   };
   const sx = crop.l * sw, sy = crop.t * sh;
   const cw = sw * (1 - crop.l - crop.r), ch = sh * (1 - crop.t - crop.b);
@@ -494,6 +457,7 @@ function drawVisual(ctx, project, item, lt, W, H) {
     const sc = H / 1080, s = item.shadow;
     target.save();
     target.globalAlpha = (fx || tilted ? 1 : a.alpha * tr.opacity) * (s.opacity ?? 0.6);
+    cut(target);
     place(target);
     target.shadowColor = s.color || "#000";
     target.shadowBlur = (s.blur ?? 60) * sc;
@@ -508,14 +472,16 @@ function drawVisual(ctx, project, item, lt, W, H) {
     if (item.blend && item.blend !== "normal") target.globalCompositeOperation = BLEND_MODES[item.blend]?.[1] || "source-over";
   }
   // Blur (item.blur, keyframeable "blur"): in project pixels, like a CSS blur on the clip (camera whips).
-  const blurPx = valueAt(item, "blur", lt, item.blur || 0) * (W / (project.width || W));
+  const blurPx = valueAt(item, "blur", lt, item.blur || 0) * (W / (project.width || W)) + (a.blur * Math.min(W, H)) / 1080;
   if (blurPx > 0.05) target.filter = `blur(${blurPx.toFixed(2)}px)`;
+  cut(target);
   if (masked) target.drawImage(masked.canvas, 0, 0);
   else { place(target); draw(target); }
   target.restore();
   if (item.border?.width > 0) { // border: { width (1080p px), color }
     target.save();
     if (!fx && !tilted) target.globalAlpha = a.alpha * tr.opacity;
+    cut(target);
     place(target);
     target.lineWidth = (item.border.width * H / 1080) / k;
     target.strokeStyle = item.border.color || "rgba(255,255,255,.15)";
@@ -699,8 +665,9 @@ export function shapeOutline(c, type, w, h, radius = 0) {
 export const shapeSize = (s, k) => ({ w: s.w * k, h: (EQUAL_SIDES.has(s.type) ? s.w : s.h) * k });
 
 /** Draws a shape layer's shape at the origin (the caller has applied position, rotation and scale). */
-function drawShape(c, s, k) {
+function drawShape(c, s, k, lt = 0, dur = 0) {
   const { w, h } = shapeSize(s, k);
+  if (isSticker(s.type)) return drawSticker(c, s, w, h, lt, dur);
   const lw = Math.max(1, (s.strokeW ?? 8) * k);
   c.beginPath();
   shapeOutline(c, s.type, w, h, s.type === "rounded" ? s.radius ?? 0.35 : s.radius);
@@ -708,6 +675,15 @@ function drawShape(c, s, k) {
   if (LINE_SHAPES.has(s.type)) { c.strokeStyle = s.mode === "outline" ? s.stroke || "#fff" : s.fill || "#fff"; c.stroke(); return; }
   if (s.mode !== "outline") { c.fillStyle = s.fill || "#fff"; c.fill(); }
   if (s.mode === "outline" || s.mode === "both") { c.strokeStyle = s.stroke || "#fff"; c.stroke(); }
+}
+
+/** Clips to a box less the parts [left, right, top, bottom] (0-1) that a wipe still hides. Sides it doesn't touch stay open. */
+function wipePath(c, [l, r, t, b], x, y, w, h) {
+  const far = 4 * Math.max(w, h);
+  const x0 = l > 0 ? x + l * w : x - far, x1 = r > 0 ? x + w - r * w : x + w + far, y0 = t > 0 ? y + t * h : y - far, y1 = b > 0 ? y + h - b * h : y + h + far;
+  c.beginPath();
+  c.rect(x0, y0, Math.max(0, x1 - x0), Math.max(0, y1 - y0));
+  c.clip();
 }
 
 /** A cleared, transparent full-frame canvas for drawing one layer before its effects. */
@@ -743,7 +719,7 @@ export function itemBounds(project, kind, item, W, H, t) {
   }
   if (item.shape) {
     const { w, h } = shapeSize(item.shape, W / 1920);
-    const sw = item.shape.mode === "fill" && !LINE_SHAPES.has(item.shape.type) ? 0 : (item.shape.strokeW ?? 8) * (W / 1920);
+    const sw = isSticker(item.shape.type) || item.shape.mode === "fill" && !LINE_SHAPES.has(item.shape.type) ? 0 : (item.shape.strokeW ?? 8) * (W / 1920);
     const tr = t == null ? { x: item.x, y: item.y, scale: item.scale || 1, rotation: item.rotation || 0 } : transformAt(item, lt, true);
     return { cx: tr.x, cy: tr.y, w: ((w + sw) * tr.scale) / W, h: ((h + sw) * tr.scale) / H, rotation: tr.rotation };
   }
@@ -807,11 +783,15 @@ function drawSolidText(ctx, item, t, lt, a, tr, W, H) {
     }
     word++; at++;
   });
-  const out = drawText3D(item, { letters, font: fieldFont(st), size, cx: (tr.x + a.dx) * W, cy: (tr.y + a.dy) * H, rotation: tr.rotation, scale: tr.scale * a.scale, lt, dur: item.dur }, W, H);
+  const moved = letterStates(item.anim, lt, item.dur, letters.map((l) => ({ word: l.word, line: l.line, x: (l.x + l.w / 2) / size, y: l.y / size })));
+  if (moved) letters.forEach((l, k) => (l.move = moved[k]));
+  const out = drawText3D(item, { letters, font: fieldFont(st), size, cx: (tr.x + a.dx) * W, cy: (tr.y + a.dy) * H, rotation: tr.rotation + a.rot, scale: tr.scale * a.scale, lt, dur: item.dur }, W, H);
   if (!out) return false;
   const k = W / 1920, alpha = a.alpha * tr.opacity;
   const glow = valueAt(item, "three.glow", lt, item.three.glow || 0);
   ctx.save();
+  if (a.sx !== 1 || a.sy !== 1) { const x = (tr.x + a.dx) * W, y = (tr.y + a.dy) * H; ctx.translate(x, y); ctx.scale(a.sx, a.sy); ctx.translate(-x, -y); }
+  if (a.wipe) wipePath(ctx, a.wipe, (tr.x + a.dx) * W - (maxW * tr.scale) / 2, (tr.y + a.dy) * H - (lines.length * lh * tr.scale) / 2, maxW * tr.scale, lines.length * lh * tr.scale);
   if (glow > 0.01) { // light spilling around the letters
     const c = scratch(46, W, H);
     c.setTransform(1, 0, 0, 1, 0, 0); c.globalCompositeOperation = "source-over"; c.globalAlpha = 1; c.filter = "none";
@@ -828,7 +808,7 @@ function drawSolidText(ctx, item, t, lt, a, tr, W, H) {
   return true;
 }
 
-export function drawText(ctx, item, t, W, H) {
+export function drawText(ctx, item, t, W, H, flat = false) {
   const lt = t - item.start;
   if (lt < 0 || lt >= item.dur) return;
   if (movesAt(item, lt, true)) {
@@ -839,14 +819,31 @@ export function drawText(ctx, item, t, W, H) {
   const a = animState(item.anim, lt, item.dur);
   const tr = wiggled(item, transformAt(item, lt, true), lt);
   if (tr.opacity <= 0) return;
+  // Blurred or tilted as a whole: drawn flat on a layer of its own first.
+  const tilted = Math.abs(a.tx) > 0.01 || Math.abs(a.ty) > 0.01;
+  if (!flat && (a.blur > 0.05 || tilted)) {
+    const c = scratch(47, W, H);
+    c.setTransform(1, 0, 0, 1, 0, 0); c.globalAlpha = 1; c.globalCompositeOperation = "source-over"; c.filter = "none";
+    c.clearRect(0, 0, W, H);
+    drawText(c, item, t, W, H, true);
+    const px = (tr.x + a.dx) * W, py = (tr.y + a.dy) * H, small = W < 400; // tiny pictures (the tiles of the picker) are only squeezed
+    const out = (tilted && !small && tiltLayer(c.canvas, W, H, a.tx, a.ty, px, py, (2400 * H) / 1080)) || c.canvas;
+    ctx.save();
+    if (a.blur > 0.05) ctx.filter = `blur(${((a.blur * Math.min(W, H)) / 1080).toFixed(2)}px)`;
+    if (tilted && small) { ctx.translate(px, py); ctx.scale(Math.cos((a.ty * Math.PI) / 180), Math.cos((a.tx * Math.PI) / 180)); ctx.translate(-px, -py); }
+    ctx.drawImage(out, 0, 0);
+    ctx.restore();
+    return;
+  }
   if (item.three?.on && !item.shape && drawSolidText(ctx, item, t, lt, a, tr, W, H)) return;
   const size = st.size * (W / 1920);
   ctx.save();
   ctx.globalAlpha = a.alpha * tr.opacity;
   ctx.translate(tr.x * W + a.dx * W, tr.y * H + a.dy * H);
-  ctx.rotate((tr.rotation * Math.PI) / 180);
-  ctx.scale(a.scale * tr.scale, a.scale * tr.scale);
-  if (item.shape) { drawShape(ctx, item.shape, W / 1920); ctx.restore(); return; }
+  ctx.rotate(((tr.rotation + a.rot) * Math.PI) / 180);
+  ctx.scale(a.sx * a.scale * tr.scale, a.sy * a.scale * tr.scale);
+  if (item.shape && a.wipe) { const z = shapeSize(item.shape, W / 1920); wipePath(ctx, a.wipe, -z.w / 2, -z.h / 2, z.w, z.h); }
+  if (item.shape) { drawShape(ctx, item.shape, W / 1920, lt, item.dur); ctx.restore(); return; }
   ctx.font = textFont(st, size);
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
@@ -865,12 +862,35 @@ export function drawText(ctx, item, t, W, H) {
   const lineW = (l) => ctx.measureText(l).width + Math.max(0, [...l].length - 1) * spacing;
   const maxW = Math.max(...lines.map(lineW));
 
+  if (a.wipe) { const pad = size * (st.bgPad ?? 0.6); wipePath(ctx, a.wipe, -(maxW + pad) / 2, y0 - lh / 2 - size * 0.15, maxW + pad, lines.length * lh + size * 0.3); }
+
+  // Letters, words or lines that move by themselves: where each one stands, then how each is moved.
+  const wordOf = [];
+  words.forEach((w, i) => { for (let k = 0; k < w.w.length; k++) wordOf.push(i); });
+  const placed = [];
+  {
+    let at = 0;
+    lines.forEach((line, li) => {
+      let x = st.align === "left" ? -maxW / 2 : st.align === "right" ? maxW / 2 - lineW(line) : -lineW(line) / 2;
+      for (const ch of line) {
+        const cw = ctx.measureText(ch).width;
+        if (ch.trim()) placed.push({ word: wordOf[at] ?? 0, line: li, x: (x + cw / 2) / size, y: (y0 + li * lh) / size });
+        x += cw + spacing; at += ch.length;
+      }
+      at++;
+    });
+  }
+  const moved = letterStates(item.anim, lt, item.dur, placed, item.words?.length ? item.words.map((w) => w.t0 - item.start) : null);
+  let letter = 0;
+
   if (st.bg) {
+    if (moved) ctx.globalAlpha *= Math.max(...moved.map((m) => m.alpha)); // the box comes with its first letter
     const pad = size * (st.bgPad ?? 0.6);
     const bw = maxW + pad;
     ctx.fillStyle = st.bg;
     roundRect(ctx, -bw / 2, y0 - lh / 2 - size * 0.15, bw, lines.length * lh + size * 0.3, size * (st.bgRadius ?? 0.25));
     ctx.fill();
+    ctx.globalAlpha = a.alpha * tr.opacity;
   }
 
   // Active caption word (karaoke-style highlight).
@@ -900,7 +920,7 @@ export function drawText(ctx, item, t, W, H) {
     const lw = lineW(line);
     let x = st.align === "left" ? -maxW / 2 : st.align === "right" ? maxW / 2 - lw : -lw / 2;
     ctx.textAlign = "left";
-    if (st.underline && lw > 0) {
+    if (st.underline && lw > 0 && !moved) {
       ctx.fillStyle = st.color;
       setShadow(true);
       ctx.fillRect(x, y + size * 0.45, lw, Math.max(1, size * 0.07));
@@ -909,6 +929,13 @@ export function drawText(ctx, item, t, W, H) {
     for (const ch of line) {
       const cw = ctx.measureText(ch).width;
       const hl = activeRange && charIndex >= activeRange[0] && charIndex < activeRange[1];
+      if (moved) {
+        if (ch.trim()) { const n = letter++; movedLetter(ctx, ch, moved[n], n, x, y, cw, st, hl ? st.highlight : st.color, size, W, setShadow, moved.cursor === n); }
+        else if (st.underline) { ctx.fillStyle = st.color; ctx.fillRect(x, y + size * 0.45, cw + spacing, Math.max(1, size * 0.07)); }
+        x += cw + spacing;
+        charIndex += ch.length;
+        continue;
+      }
       setShadow(true);
       if (st.strokeWidth > 0) {
         ctx.strokeStyle = st.stroke;
@@ -920,12 +947,40 @@ export function drawText(ctx, item, t, W, H) {
       ctx.fillText(ch, x, y);
       setShadow(false);
       x += cw + spacing;
-      charIndex++;
+      charIndex += ch.length;
     }
     charIndex++; // the space consumed by wrapping
   });
   ctx.restore();
 }
+
+/** One letter of a text whose letters move by themselves (m = its place in the movement, see letterStates). */
+function movedLetter(ctx, ch, m, n, x, y, cw, st, color, size, W, setShadow, cursor) {
+  if (cursor) { ctx.fillStyle = st.color; ctx.fillRect(x + cw + size * 0.05, y - size * 0.45, Math.max(1, size * 0.07), size * 0.9); }
+  if (m.alpha <= 0.003 || Math.abs(m.scale * m.sx * m.sy) < 0.002) return;
+  ctx.save();
+  ctx.globalAlpha *= m.alpha;
+  ctx.translate(x + cw / 2 + m.dx * size, y + m.dy * size);
+  if (m.rot) ctx.rotate((m.rot * Math.PI) / 180);
+  ctx.scale(m.scale * m.sx, m.scale * m.sy);
+  if (m.blur > 0.05) ctx.filter = `blur(${((m.blur * W) / 1920).toFixed(2)}px)`;
+  let left = -cw / 2;
+  if (m.scramble) { ch = scrambled(ch, m.scramble, n); left = -ctx.measureText(ch).width / 2; }
+  setShadow(true);
+  if (st.underline) { ctx.fillStyle = st.color; ctx.fillRect(-cw / 2, size * 0.45, cw, Math.max(1, size * 0.07)); }
+  if (st.strokeWidth > 0) {
+    ctx.strokeStyle = st.stroke;
+    ctx.lineWidth = st.strokeWidth * (W / 1920) * 2;
+    ctx.strokeText(ch, left, 0);
+    setShadow(false);
+  }
+  ctx.fillStyle = m.color || color;
+  ctx.fillText(ch, left, 0);
+  setShadow(false);
+  if (m.shine > 0.02) { ctx.globalAlpha *= m.shine; ctx.fillStyle = isPale(color) ? st.highlight && !isPale(st.highlight) ? st.highlight : "#ffd84a" : "#ffffff"; ctx.fillText(ch, left, 0); }
+  ctx.restore();
+}
+const isPale = (hex) => { const v = parseInt(String(hex).replace("#", "").slice(0, 6), 16); return ((v >> 16) & 255) + ((v >> 8) & 255) + (v & 255) > 600; };
 
 /**
  * Where a text's lines break, in its own (unscaled) pixels: the text box width the user dragged
@@ -964,8 +1019,16 @@ function roundRect(ctx, x, y, w, h, r) {
 /** Whether the last preview frame had a clip whose video wasn't ready yet (the player shows "Loading…"). */
 export const frameStatus = { loading: false };
 
+let unfinished = false; // the last picture stopped half-way with an error
 export function drawFrame(ctx, project, t, opts = {}) {
-  if (!opts.nested) frameStatus.loading = false;
+  if (!opts.nested) {
+    frameStatus.loading = false;
+    if (unfinished) { // what it left behind on the shared surfaces must never reach another picture
+      depth = 0;
+      for (const c of [ctx, ...scratchCtx, ...compoundCanvases.values()]) c?.reset();
+    }
+    unfinished = true;
+  }
   const W = ctx.canvas.width, H = ctx.canvas.height;
   ctx.clearRect(0, 0, W, H);
   // Inside a compound clip with nothing on its main track, empty areas stay see-through.
@@ -1015,6 +1078,7 @@ export function drawFrame(ctx, project, t, opts = {}) {
     drawVisual(ctx, project, { ...seg, cutout, shadow: null, border: null }, clips[0].local, W, H);
   }
   for (const item of texts) if (!behind.includes(item)) drawText(ctx, item, t, W, H);
+  if (!opts.nested) unfinished = false;
 }
 
 /**
@@ -1137,7 +1201,15 @@ export const TRANSITIONS = {
   zoomPush: "Zoom push (in)",
   zoomPull: "Zoom pull (out)",
   whip: "Whip",
+  ...Object.fromEntries(Object.entries(MORE_TRANSITIONS).map(([k, t]) => [k, t.label])),
 };
+/** The transitions by kind, for the pickers. */
+export const TRANSITION_GROUPS = (() => {
+  const groups = { Basic: ["crossfade", "fadeBlack", "flash", "blur", "dissolve", "pixelate"], Camera: ["zoom", "zoomIn", "zoomOut", "zoomPush", "zoomPull", "whip", "spin"],
+    Slide: ["slide", "slideRight", "pushUp", "pushDown"], "3D": [], Shapes: ["circle", "heart", "clock", "barnDoor"], Wipe: ["wipe", "wipeLeft", "wipeDown", "diagonal"], Light: ["glitch"], Liquid: ["ripple", "swirl"] };
+  for (const [k, t] of Object.entries(MORE_TRANSITIONS)) groups[t.group].push(k);
+  return groups;
+})();
 
 const FRAG = `#version 300 es
 precision highp float;
@@ -1146,7 +1218,7 @@ out vec4 o;
 uniform sampler2D A, B;
 uniform float p;
 uniform float aspect;
-uniform int mode;
+//MODE
 float rnd(vec2 c){ return fract(sin(dot(c, vec2(12.9898,78.233))) * 43758.5453); }
 vec4 zoomBlur(sampler2D t, vec2 c, float s){
   vec4 acc = vec4(0.0);
@@ -1225,30 +1297,51 @@ void main(){
   }
 }`;
 
-let gl = null, prog = null, texA = null, texB = null;
+let gl = null, texA = null, texB = null, vert = null;
+const trProgs = new Map(); // transition number -> { prog, p, aspect }: one small program each (see effectProg in fx.js)
+
+function shader(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+
+/** The program of one transition: the first 28 share FRAG, the others have a piece of their own (transitions.js). */
+const fragFor = (mode) => {
+  const own = MORE_TRANSITIONS[Object.keys(TRANSITIONS)[mode]];
+  if (!own) return FRAG.replace("//MODE", `const int mode = ${mode};`);
+  return FRAG.slice(0, FRAG.indexOf("//MODE")) + HELPERS + `void main(){ vec2 f = vec2(uv.x, 1.0 - uv.y);\n${own.body}\n}`;
+};
+function transitionProg(mode) {
+  let t = trProgs.get(mode);
+  if (t) return t;
+  const prog = gl.createProgram();
+  gl.attachShader(prog, vert);
+  gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, fragFor(mode)));
+  gl.bindAttribLocation(prog, 0, "pos");
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error("Transition: " + gl.getProgramInfoLog(prog));
+  gl.useProgram(prog);
+  gl.uniform1i(gl.getUniformLocation(prog, "A"), 0);
+  gl.uniform1i(gl.getUniformLocation(prog, "B"), 1);
+  t = { prog, p: gl.getUniformLocation(prog, "p"), aspect: gl.getUniformLocation(prog, "aspect") };
+  trProgs.set(mode, t);
+  return t;
+}
+
 function initGL(W, H) {
   const canvas = new OffscreenCanvas(W, H);
   gl = canvas.getContext("webgl2", { premultipliedAlpha: false });
-  const sh = (type, src) => {
-    const s = gl.createShader(type);
-    gl.shaderSource(s, src);
-    gl.compileShader(s);
-    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
-    return s;
-  };
-  prog = gl.createProgram();
-  gl.attachShader(prog, sh(gl.VERTEX_SHADER, `#version 300 es
+  vert = shader(gl.VERTEX_SHADER, `#version 300 es
     in vec2 pos; out vec2 uv;
-    void main(){ uv = pos * 0.5 + 0.5; gl_Position = vec4(pos, 0.0, 1.0); }`));
-  gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FRAG));
-  gl.linkProgram(prog);
-  gl.useProgram(prog);
+    void main(){ uv = pos * 0.5 + 0.5; gl_Position = vec4(pos, 0.0, 1.0); }`);
   const buf = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, buf);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-  const loc = gl.getAttribLocation(prog, "pos");
-  gl.enableVertexAttribArray(loc);
-  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
   const mk = (unit) => {
     const t = gl.createTexture();
     gl.activeTexture(gl.TEXTURE0 + unit);
@@ -1260,11 +1353,9 @@ function initGL(W, H) {
   };
   texA = mk(0);
   texB = mk(1);
-  gl.uniform1i(gl.getUniformLocation(prog, "A"), 0);
-  gl.uniform1i(gl.getUniformLocation(prog, "B"), 1);
 }
 
-function renderTransition(type, a, b, p, W, H) {
+export function renderTransition(type, a, b, p, W, H) {
   if (!gl) initGL(W, H);
   if (gl.canvas.width !== W || gl.canvas.height !== H) { gl.canvas.width = W; gl.canvas.height = H; }
   gl.viewport(0, 0, W, H);
@@ -1272,9 +1363,10 @@ function renderTransition(type, a, b, p, W, H) {
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, a);
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, texB);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, b);
-  gl.uniform1f(gl.getUniformLocation(prog, "p"), p);
-  gl.uniform1f(gl.getUniformLocation(prog, "aspect"), W / H);
-  gl.uniform1i(gl.getUniformLocation(prog, "mode"), Object.keys(TRANSITIONS).indexOf(type));
+  const t = transitionProg(Object.keys(TRANSITIONS).indexOf(type));
+  gl.useProgram(t.prog);
+  gl.uniform1f(t.p, p);
+  gl.uniform1f(t.aspect, W / H);
   gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   return gl.canvas;
 }
@@ -1287,12 +1379,15 @@ function renderTransition(type, a, b, p, W, H) {
  */
 export function syncMedia(project, t, playing) {
   const active = new Set();
+  standIn.clear();
   const waits = [];
   syncInto(project, t, playing, active, waits, { muted: false, rate: 1, vol: 1, level: 0 });
+  // While paused (and not being scrubbed) the next clips are made ready too, so play starts smoothly.
+  if (t !== resting.t || playing) Object.assign(resting, { t, since: performance.now() });
+  const rolling = playing || performance.now() - resting.since > 500 ? prerollUpcoming(project, t, active, playing) : null;
   for (const [id, el] of elements) {
-    if (!active.has(id) && el instanceof HTMLMediaElement && !el.paused) el.pause();
+    if (!active.has(id) && !rolling?.has(id) && el instanceof HTMLMediaElement && !el.paused) el.pause();
   }
-  if (playing) prerollUpcoming(project, t, active);
   quietIdle();
   return Promise.all(waits);
 }
@@ -1343,6 +1438,10 @@ function syncInto(project, t, playing, active, waits, outer) {
       if (!el.complete) waits.push(new Promise((r) => (el.onload = r)));
       continue;
     }
+    // Coming in through a transition: its first picture stands still, so a copy of it shows while the player runs up.
+    if (playing && t < c.seg.start && stills.has(c.seg.id)) { standIn.add(c.seg.id); runUp(c.seg, el, c.seg.start - t); continue; }
+    // Going out through one: the player simply stops where it is (looking for the exact last picture would stutter).
+    if (playing && frozen && t >= c.seg.start && Math.abs(el.currentTime - c.sourceTime) < 0.2 * Math.max(1, rateAt(c.seg, c.local))) { el.muted = true; if (!el.paused) el.pause(); continue; }
     position(c.seg, c.local, el, c.sourceTime, frozen, muted);
   }
   for (const list of [project.overlays, project.audio, textSounds(project)]) {
@@ -1364,25 +1463,71 @@ function syncInto(project, t, playing, active, waits, outer) {
   }
 }
 
+/** A player needs up to ~0.4 s to get going, so the next clip's player starts this long before its cut, unheard. */
+const RUN_UP = 0.6;
+const stills = new Map(); // clip id -> { pic, first }: the first picture of a clip that comes in through a transition
+const standIn = new Set(); // clips shown by their still right now
+const resting = { t: -1, since: 0 }; // where the playhead stands still, and since when
+
+/** How long before its cut a clip's player can run (nothing lies in front of the start of a file). */
+const leadOf = (item) => Math.min(RUN_UP, sourceAt(item, 0) / Math.max(0.0625, rateAt(item, 0)));
+
+/** Keeps a clip's player in step with the cut that comes in `left` seconds: parked first, then running. True once it runs. */
+function runUp(item, el, left) {
+  if (el.seeking) return !el.paused;
+  const first = sourceAt(item, 0), rate = Math.max(0.0625, Math.min(16, rateAt(item, 0))), lead = leadOf(item);
+  el.muted = true;
+  if (left > Math.max(lead, 0.12)) {
+    if (!el.paused) el.pause();
+    if (Math.abs(el.currentTime - (first - lead * rate)) > 0.03) seekTo(el, first - lead * rate);
+    return false;
+  }
+  const drift = first - Math.min(left, lead) * rate - el.currentTime;
+  if (Math.abs(drift) > 0.6 * Math.max(1, rate)) { seekTo(el, Math.max(0, first - Math.min(left, lead) * rate)); return true; }
+  el.playbackRate = Math.max(0.0625, Math.min(16, rate + Math.max(-0.5, Math.min(0.5, drift * 2.5))));
+  if (el.paused) el.play().catch(() => {});
+  return true;
+}
+
 /**
- * While playing, parks the player of every clip that starts within the next 1.5 s on its first frame, so
- * at the cut it can start straight away instead of briefly showing wherever it was left (e.g. the other
- * half of a split clip).
+ * While playing, gets the player of every clip that starts within the next 3 s ready: parked a little before its
+ * first frame, and running in step from RUN_UP seconds before the cut, so the picture goes on without a stop.
+ * Returns the ids of the players already running.
  */
-function prerollUpcoming(project, t, active) {
-  const soon = [];
+function prerollUpcoming(project, t, active, playing) {
+  const soon = [], rolling = new Set(), segs = layoutMain(project);
   // 3 s ahead: enough for a slow disk to have the next clip's first frame ready at the cut.
-  for (const s of layoutMain(project)) if (s.start > t && s.start - t < 3) soon.push(s);
-  for (const list of [project.overlays, project.audio, textSounds(project)]) for (const x of list || []) if (x.start > t && x.start - t < 3) soon.push(x);
-  for (const item of soon) {
+  segs.forEach((s, i) => { if (s.start > t && s.start - t < 3) soon.push([s, i > 0 ? trHalf(segs, i - 1) : 0]); });
+  for (const list of [project.overlays, project.audio, textSounds(project)]) for (const x of list || []) if (x.start > t && x.start - t < 3) soon.push([x, 0]);
+  for (const id of stills.keys()) if (!active.has(id) && !soon.some(([x]) => x.id === id)) stills.delete(id);
+  // One player looks for its place at a time, the soonest first: all at once would make the clip on screen stutter.
+  let busy = false;
+  for (const [item, half] of soon) {
     if (active.has(item.id)) continue;
+    if (busy) { const own = elements.get(item.id); if (own) touch(own); continue; } // still its own: no other clip may borrow it
     const media = project.media[item.mediaId];
     if (!media || media.kind === "image" || media.kind === "compound" || media.kind === "html") continue;
     const el = elementFor(item, media);
-    if (!(el instanceof HTMLMediaElement) || !el.paused || el.seeking) continue;
-    const start = sourceAt(item, 0);
-    if (Math.abs(el.currentTime - start) > 0.03) seekTo(el, start);
+    if (!(el instanceof HTMLMediaElement)) continue;
+    const first = sourceAt(item, 0);
+    if (media.kind !== "video") {
+      if (el.paused && !el.seeking && Math.abs(el.currentTime - first) > 0.03) seekTo(el, first);
+      continue;
+    }
+    if (el.seeking || el.readyState < 1) busy = item.start - t > RUN_UP * 2;
+    if (half > 0 && !item.cutout && stills.get(item.id)?.first !== first) {
+      // Its first picture is shown standing still during the transition: keep a copy, then the player can run up.
+      if (el.seeking) continue;
+      if (!el.paused) el.pause();
+      if (Math.abs(el.currentTime - first) > 0.02 || el.readyState < 2) { seekTo(el, first); busy = true; continue; }
+      const pic = new OffscreenCanvas(el.videoWidth, el.videoHeight);
+      pic.getContext("2d").drawImage(el, 0, 0);
+      stills.set(item.id, { pic, first });
+    }
+    if (runUp(item, el, playing ? item.start - t : Infinity)) rolling.add(item.id);
+    if (el.seeking) busy = true;
   }
+  return rolling;
 }
 
 /**

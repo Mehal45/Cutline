@@ -1,0 +1,22 @@
+[package]
+name = "cutline-encoder"
+version = "1.0.0"
+edition = "2021"
+description = "Cutline's fast video writer for Windows: finished pictures in, H.264/HEVC from the graphics card's encoder out."
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+napi = { version = "3", default-features = false, features = ["napi6"] }
+napi-derive = "3"
+windows = { version = "0.62", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_System_Variant", "Win32_System_Memory", "Win32_Security"] }
+
+[build-dependencies]
+napi-build = "2"
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true

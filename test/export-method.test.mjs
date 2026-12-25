@@ -1,0 +1,20 @@
+// node test/export-method.test.mjs : which way of writing a video is tried first.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+const src = fs.readFileSync(new URL("../src/export-method.js", import.meta.url), "utf8").replace(/^import .*$/gm, "");
+const { orderFrom, kindOf, USUAL, rememberedOrder } = await import("data:text/javascript;base64," + Buffer.from(src).toString("base64"));
+const m = (fps, psnr = 40, size = 1) => ({ fps, psnr, size });
+assert.deepEqual(orderFrom({ native: m(300), browser: m(100), software: m(40) }), USUAL);
+assert.deepEqual(orderFrom({ native: m(100), browser: m(105), software: m(40) }), USUAL, "a tie keeps the usual order");
+assert.deepEqual(orderFrom({ native: m(100), browser: m(150), software: m(40) }), ["browser", "native", "software"]);
+assert.deepEqual(orderFrom({ native: null, browser: m(50), software: m(90) }), ["software", "native", "browser"]);
+assert.equal(orderFrom({ native: null, browser: m(50), software: m(90, 38) })[0], "browser", "quicker but worse is never first");
+assert.equal(orderFrom({ native: m(300, 40, 1.5), browser: m(50), software: null })[0], "browser", "nor one with bigger files");
+assert.equal(orderFrom({ native: m(300, 40, 1), browser: m(100, 40, 0.6), software: null })[0], "native", "using the bitrate asked for is fine");
+assert.equal(orderFrom({ native: m(300), browser: null, software: null })[0], "native");
+assert.deepEqual(orderFrom({ native: null, browser: null, software: null }), USUAL);
+for (const r of [{ native: m(1), browser: m(2), software: m(3) }]) assert.deepEqual([...orderFrom(r)].sort(), [...USUAL].sort(), "every way stays in the list");
+assert.equal(kindOf({ codec: "avc", width: 1920, height: 1080 }), kindOf({ codec: "avc", width: 1080, height: 1920 }));
+assert.notEqual(kindOf({ codec: "avc", width: 3840, height: 2160 }), kindOf({ codec: "avc", width: 1920, height: 1080 }));
+assert.deepEqual(await rememberedOrder({ codec: "avc", width: 1920, height: 1080 }), USUAL, "no desktop app: nothing to test");
+console.log("export-method: ok");

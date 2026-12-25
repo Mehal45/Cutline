@@ -3,9 +3,12 @@ import { mixAudio } from "./export.js";
 import { defaultTextStyle, uid } from "./store.js";
 
 export const CAPTION_MODELS = {
-  "Xenova/whisper-tiny.en": "English (tiny, ~40 MB, fastest)",
-  "Xenova/whisper-base": "Multilingual (base, ~80 MB)",
+  "onnx-community/whisper-base_timestamped": "Fast (~200 MB download)",
+  "onnx-community/whisper-small_timestamped": "Accurate (~600 MB download)",
+  "onnx-community/whisper-large-v3-turbo_timestamped": "Most accurate (~800 MB, needs a graphics card)",
 };
+const phone = typeof window !== "undefined" && window.cutlineDesktop?.android;
+export const DEFAULT_CAPTION_MODEL = Object.keys(CAPTION_MODELS)[phone ? 0 : 1];
 
 let worker = null;
 
@@ -20,6 +23,8 @@ export async function transcribe(project, { model, language }, onProgress) {
       else if (data.type === "result") resolve(data.chunks);
       else if (data.type === "error") reject(new Error(data.message));
     };
+    // The worker itself couldn't start (no internet the first time): say so instead of waiting for ever.
+    worker.onerror = (e) => { e.preventDefault?.(); worker.terminate(); worker = null; reject(new Error("The captions engine couldn't load. Check your internet connection and try again.")); };
     worker.postMessage({ audio, model, language }, [audio.buffer]);
   });
 }
@@ -38,10 +43,12 @@ export function wordsToCaptions(chunks, { maxWords = 5, maxGap = 0.6 } = {}) {
     cur.push(w);
   }
   if (cur.length) groups.push(cur);
-  return groups.map((g) => {
+  return groups.map((g, i) => {
     g[0] = { ...g[0], w: g[0].w.trimStart() };
     const start = g[0].t0;
-    const end = Math.max(g[g.length - 1].t1, start + 0.3);
+    // Never into the next caption, so two are never on screen together.
+    const next = groups[i + 1]?.[0].t0 ?? Infinity;
+    const end = Math.max(start + 0.05, Math.min(next, Math.max(g[g.length - 1].t1, start + 0.3)));
     return {
       id: uid(),
       caption: true,

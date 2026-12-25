@@ -144,6 +144,7 @@ final class LocalServer {
                     Files.move(t.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING);
                     break;
                 }
+                case "/~/trim": if (!store.trimReady(Long.parseLong(r.uri.getQueryParameter("most")))) throw new IOException("no space"); break;
                 case "/~/move": Files.move(need(path).toPath(), need(r.uri.getQueryParameter("to")).toPath(), StandardCopyOption.REPLACE_EXISTING); break;
                 case "/~/delete": Files.deleteIfExists(need(path).toPath()); break;
                 case "/~/write": writer.write(r.uri.getQueryParameter("id"), Long.parseLong(r.uri.getQueryParameter("at")), ByteBuffer.wrap(body)); break;

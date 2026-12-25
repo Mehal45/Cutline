@@ -390,7 +390,9 @@ export function drawText3D(item, o, W, H) {
   const states = letterStates(o.letters, three, lt, o.dur);
   const drawn = [];
   o.letters.forEach((l, i) => {
-    const s = states[i];
+    let s = states[i];
+    const m = l.move; // the text's own letter animation (animations.js)
+    if (m) s = { ...s, x: s.x + m.dx, y: s.y + m.dy, rz: s.rz - m.rot, s: s.s * m.scale * Math.sqrt(Math.abs(m.sx * m.sy)), a: s.a * m.alpha };
     if (!l.ch.trim() || s.a <= 0.003 || s.s <= 0.001) return;
     const g = glyphFor(l.ch, o.font);
     // A letter turns around the middle of its own width.

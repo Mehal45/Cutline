@@ -83,6 +83,29 @@ try {
   assert.equal(frames("sound").length, 480);
   assert.ok(level("sound", 5.5, 7.5, 2000) < loud - 30, "the music is gone");
 
+  // Pieces made in advance (src/ready.js), with the fast writer and with the browser's (Macs, phones).
+  let quick = true;
+  for (const [kind, how] of [["quick", {}], ["browser", { native: false }]]) {
+    const joined = (lines) => +/^JOINED (\d+) of 480/m.exec(lines.join("\n"))?.[1];
+    if (kind === "browser" && !quick) break; // no fast writer here: the first round was the browser's already
+    const first = doExport(project, `${kind}-1`, { ready: true, ...how });
+    assert.equal(joined(first), 0);
+    if (kind === "quick") quick = !first.some((l) => l === "WRITER browser");
+    const again = doExport(project, `${kind}-2`, { ready: true, ...how });
+    assert.equal(joined(again), 480, "nothing is drawn the second time");
+    assert.ok(again.some((l) => /, 0 problems$/.test(l)));
+    const edited = doExport(changed, `${kind}-3`, { ready: true, ...how });
+    assert.equal(joined(edited), 240, "only the pieces near the text are drawn");
+    assert.ok(edited.some((l) => /, 0 problems$/.test(l)));
+    const p = frames(`${kind}-1`), q = frames(`${kind}-2`), r = frames(`${kind}-3`);
+    assert.deepEqual([p.length, q.length, r.length], [480, 480, 480]);
+    for (let i = 0; i < 480; i++) {
+      assert.equal(diff(p[i], q[i]), 0, `${kind}: frame ${i} is the same`);
+      if (i < 120 || i >= 360) assert.equal(diff(p[i], r[i]), 0, `${kind}: frame ${i} is an exact copy`);
+      assert.ok(diff(r[i], c[i]) < 2.5, `${kind}: frame ${i} looks like a full export (${diff(r[i], c[i]).toFixed(2)})`);
+    }
+  }
+
   // A length rounded up a hair must not add a frame; a wrong base is refused with a clear message.
   doExport({ ...project, main: [{ ...project.main[0], dur: 1.016667 }], audio: [] }, "short");
   assert.equal(frames("short").length, 61);

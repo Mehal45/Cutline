@@ -16,6 +16,7 @@ export const DEFAULTS = {
   exportQuality: "high",
   exportKbps: 40000, // custom bitrate
   encoder: "auto", // "auto" | "hardware" | "software"
+  prepareExport: true, // make pieces of the export in quiet moments (src/ready.js)
   exportDir: "", // "" = ask / Downloads
   askExportPath: true,
   imageDur: 5,

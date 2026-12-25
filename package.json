@@ -1,8 +1,8 @@
 {
   "name": "cutline",
   "productName": "Cutline",
-  "version": "1.30.0",
-  "description": "Free, open-source CapCut-style video editor: multi-track timeline, keyframes, 57 effects, filters, background removal, auto-captions, text-to-speech, voice effects and 4K export.",
+  "version": "1.31.0",
+  "description": "Free, open-source CapCut-style video editor: multi-track timeline, keyframes, 83 effects, filters, background removal, auto-captions, text-to-speech, voice effects and 4K export.",
   "author": "Mehal45",
   "homepage": "https://github.com/Mehal45/Cutline",
   "license": "MIT",
@@ -11,7 +11,7 @@
   "scripts": {
     "start": "electron .",
     "web": "node server.mjs --open",
-    "test": "node test/duck.test.mjs && node test/export.test.mjs",
+    "test": "node test/duck.test.mjs && node test/export.test.mjs && node test/animations.test.mjs && node test/captions.test.mjs && node test/export-method.test.mjs && node test/ready.test.mjs",
     "test:export": "node test/export/run.mjs",
     "test:html-frames": "node test/html-frames/run.mjs",
     "dist:win": "electron-builder --win --publish never",
@@ -34,6 +34,9 @@
       "desktop/**/*",
       "build/icon.png",
       "package.json"
+    ],
+    "asarUnpack": [
+      "desktop/bin/**"
     ],
     "artifactName": "Cutline-${version}-${os}-${arch}.${ext}",
     "win": {

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 const load = (f) => {
-  const src = fs.readFileSync(new URL("../src/" + f, import.meta.url), "utf8").replace(/^import .*$/gm, "");
+  const src = fs.readFileSync(new URL("../src/" + f, import.meta.url), "utf8").replace(/^import .*$/gm, "").replace(/^export \{ THUMB.*$/m, "export const THUMB_W = 64, THUMB_H = 36;");
   return import("data:text/javascript;base64," + Buffer.from(src).toString("base64"));
 };
 const { freshFrames } = await load("export-update.js");

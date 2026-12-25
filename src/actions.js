@@ -11,6 +11,7 @@ import { resumeLive } from "./audiofx.js";
 import { splitKeyframes, shiftKeyframes, setKey, removeKey, removeKeysAt, keyAt, propAt, hasKeys, setStatic } from "./keyframes.js";
 import { EFFECTS, FILTERS } from "./fx.js";
 import { hasCurve, sourceAt, sourceSpan, subCurve, rampEnd, rampStart, startSpeed, endSpeed } from "./speed.js";
+import { splitAnim } from "./animations.js";
 
 /** Splits a clip's speed curve at local time `local` between two halves a (before) and b (after); mutates. */
 function splitCurve(a, b, local) {
@@ -287,7 +288,7 @@ function splitTimed(p, lane, ids, time) {
     const i = p[lane].findIndex((x) => x.id === id);
     const a = p[lane][i];
     if (!a || time <= a.start + 0.05 || time >= a.start + a.dur - 0.05) continue;
-    const local = time - a.start;
+    const local = time - a.start, whole = a.dur;
     const b = structuredClone(a);
     b.id = uid();
     b.start = time;
@@ -299,7 +300,11 @@ function splitTimed(p, lane, ids, time) {
     if (b.sound) delete b.sound; // a text's sound belongs to its first piece
     if (a.keyframes) [a.keyframes, b.keyframes] = splitKeyframes(a, local);
     // Text pieces each keep the original in and out animation; clips/layers only animate at the outer ends.
-    if (a.anim && lane !== "texts") { b.anim = { in: { ...a.anim.in, type: "none" }, out: a.anim.out }; a.anim.out = { ...a.anim.out, type: "none" }; }
+    if (a.anim) {
+      const [x, y] = splitAnim(a.anim, local, whole);
+      if (lane !== "texts") { a.anim = x; b.anim = y; }
+      else if (x.loop) { a.anim = { ...a.anim, loop: x.loop }; b.anim = { ...b.anim, loop: y.loop }; }
+    }
     if (a.audio?.fadeOut) a.audio.fadeOut = 0;
     if (b.audio?.fadeIn) b.audio.fadeIn = 0;
     p[lane].splice(i + 1, 0, b);
@@ -355,14 +360,13 @@ function splitMain(p, seg, time) {
   const local = time - seg.start;
   const b = { ...structuredClone(a), id: uid(), in: sourceAt(a, local), dur: a.dur - local };
   delete b.gap;
-  b.anim = { in: { ...a.anim.in, type: "none" }, out: a.anim.out };
+  [a.anim, b.anim] = splitAnim(a.anim, local, a.dur);
   if (a.keyframes) [a.keyframes, b.keyframes] = splitKeyframes(a, local);
   splitCurve(a, b, local);
   if (a.audio?.fadeOut) a.audio.fadeOut = 0;
   if (b.audio?.fadeIn) b.audio.fadeIn = 0;
   a.dur = local;
   a.transition = null;
-  a.anim.out = { ...a.anim.out, type: "none" };
   p.main.splice(i + 1, 0, b);
 }
 
@@ -950,9 +954,8 @@ export async function freezeFrame(dur = 3) {
       const b = { ...structuredClone(a), id: uid(), in: sourceAt(a, local), dur: a.dur - local, keyframes: undefined };
       delete b.gap;
       splitCurve(a, b, local);
-      b.anim = { in: { ...a.anim.in, type: "none" }, out: a.anim.out };
+      [a.anim, b.anim] = splitAnim(a.anim, local, a.dur);
       a.dur = local;
-      a.anim.out = { ...a.anim.out, type: "none" };
       const tr = a.transition;
       a.transition = null;
       freeze.transition = null;

@@ -64,6 +64,8 @@ export function SettingsDialog({ onClose }) {
             <${Row} label="Default quality"><${Select} k="exportQuality" options=${[["max", "Maximum"], ["high", "High"], ["standard", "Standard"], ["small", "Small file"], ["custom", "Custom bitrate"]]} /><//>
             <${Row} label="Encoder" hint="Hardware uses your graphics card (fast). Software uses the processor (slower, works everywhere). Auto tries hardware and falls back to software if it fails.">
               <${Select} k="encoder" options=${[["auto", "Auto (recommended)"], ["hardware", "Hardware (GPU)"], ["software", "Software (CPU)"]]} /><//>
+            ${desktop?.readyList && html`<${Row} label="Faster exports" hint=${`In quiet moments while you edit, Cutline already makes pieces of the video with these settings. Export then only has to join them. Uses up to ${desktop.android ? "1.5" : "8"} GB of space.`}>
+              <${Check} k="prepareExport" label="Prepare the export while I edit" /><//>`}
             ${!desktop?.android && html`<${Row} label="Save exported videos in" hint="Where Save MP4 / PNG / WAV put the file.">
               <${Folder} k="exportDir" empty="Ask every time (starts in Downloads)" /><//>`}
             ${settings().exportDir && html`<${Row} label=""><${Check} k="askExportPath" label="Still ask for the name and place each time" /><//>`}`}

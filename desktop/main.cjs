@@ -1,6 +1,6 @@
 // Cutline desktop app (Electron). Serves the editor from inside the app on 127.0.0.1 and shows it in
 // a window, so it runs on Electron's built-in Chromium (WebCodecs + WebGL2) without Node.js or Chrome.
-const { app, BrowserWindow, shell, ipcMain, dialog, Menu, protocol } = require("electron");
+const { app, BrowserWindow, shell, ipcMain, dialog, Menu, protocol, utilityProcess, MessageChannelMain } = require("electron");
 const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -293,6 +293,54 @@ ipcMain.handle("cutline:proxy-abort", async (_e, part) => {
   await fs.promises.rm(part, { force: true });
 });
 ipcMain.handle("cutline:proxy-clear", async () => fs.promises.rm(proxyDir(), { recursive: true, force: true }));
+
+// Pieces of exports made in advance (src/ready.js): <userData>/ready/<name>. At most 8 GB, the longest unused go first;
+// nothing is kept when the disk has less than 15 GB left.
+const readyDir = () => path.join(app.getPath("userData"), "ready");
+const readyFile = (name) => (/^[0-9a-f]{28}$/.test(name) ? path.join(readyDir(), name) : null);
+const READY_MOST = 8 * 2 ** 30, READY_LEFT = 15 * 2 ** 30;
+let readyBytes = null;
+async function trimReady() {
+  const list = [];
+  for (const n of await fs.promises.readdir(readyDir()).catch(() => [])) {
+    const st = await fs.promises.stat(path.join(readyDir(), n)).catch(() => null);
+    if (st) list.push([path.join(readyDir(), n), st.size, st.mtimeMs]);
+  }
+  readyBytes = list.reduce((n, x) => n + x[1], 0);
+  const old = Date.now() - 14 * 864e5;
+  for (const [f, size, at] of list.sort((a, b) => a[2] - b[2])) {
+    if (readyBytes <= READY_MOST * 0.9 && at > old) break;
+    await fs.promises.rm(f, { force: true }).catch(() => {});
+    readyBytes -= size;
+  }
+}
+ipcMain.handle("cutline:ready-list", async (_e, files) => {
+  if (readyBytes === null) await trimReady();
+  const stamps = {};
+  await Promise.all(Object.entries(files || {}).map(async ([id, p]) => { const st = await fs.promises.stat(String(p)).catch(() => null); stamps[id] = st ? `${st.size}|${st.mtimeMs}` : "gone"; }));
+  return { stamps, have: await fs.promises.readdir(readyDir()).catch(() => []), version: app.getVersion() };
+});
+ipcMain.handle("cutline:ready-read", async (_e, name) => {
+  const f = readyFile(name);
+  if (!f) return null;
+  const data = await fs.promises.readFile(f).catch(() => null);
+  if (data) fs.promises.utimes(f, new Date(), new Date()).catch(() => {});
+  return data && new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+});
+ipcMain.handle("cutline:ready-write", async (_e, name, data) => {
+  const f = readyFile(name);
+  if (!f) return false;
+  await fs.promises.mkdir(readyDir(), { recursive: true });
+  const disk = await fs.promises.statfs(readyDir()).catch(() => null);
+  if (disk && disk.bavail * disk.bsize < READY_LEFT) return false;
+  const part = `${f}.${crypto.randomUUID().slice(0, 8)}.part`;
+  await fs.promises.writeFile(part, data);
+  await fs.promises.rename(part, f);
+  readyBytes = (readyBytes || 0) + data.byteLength;
+  if (readyBytes > READY_MOST) await trimReady();
+  return true;
+});
+ipcMain.handle("cutline:ready-clear", async () => { readyBytes = 0; await fs.promises.rm(readyDir(), { recursive: true, force: true }); });
 ipcMain.on("cutline:title", (e, name) => BrowserWindow.fromWebContents(e.sender)?.setTitle(`${name} — Cutline`));
 
 // ---------------- window ----------------
@@ -390,6 +438,34 @@ ipcMain.handle("cutline:export-write", async (_e, id, data, position) => {
   if (!x) throw new Error("Export file is closed");
   const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
   await x.fh.write(buf, 0, buf.length, position);
+});
+ipcMain.handle("cutline:export-restart", async (_e, id) => { await openExports.get(id)?.fh.truncate(0); });
+
+// The fast video writer (desktop/encoder.cjs, Windows): processes of its own for each export. The page gets
+// message ports to them; when the page lets go of the ports, they end.
+ipcMain.handle("cutline:encoder", async (e, id, count) => {
+  const addon = path.join(__dirname, "bin", "cutline-encoder.node").replace("app.asar" + path.sep, "app.asar.unpacked" + path.sep);
+  if (process.platform !== "win32") return false;
+  if (id === "about") { // what the export test's result depends on (src/export-method.js)
+    const cards = (await app.getGPUInfo("basic").catch(() => null))?.gpuDevice || [];
+    const gpu = cards.map((d) => [d.vendorId, d.deviceId, d.driverVersion || ""].join(":")).sort().join(" ");
+    return { gpu: gpu || "unknown", version: app.getVersion() + (fs.existsSync(addon) ? "" : " plain") };
+  }
+  if (!fs.existsSync(addon)) return false;
+  const n = Math.min(4, Math.max(1, count | 0)), name = "cutline-" + crypto.randomUUID();
+  const start = (role, ports) => {
+    const p = utilityProcess.fork(path.join(__dirname, "encoder.cjs"), [], { serviceName: "Cutline video writer", stdio: "ignore" });
+    p.once("spawn", () => p.postMessage({ role, addon, name, count: n }, ports));
+  };
+  const pages = [], links = [];
+  for (let i = 0; i < n; i++) {
+    const page = new MessageChannelMain(), link = new MessageChannelMain();
+    start(i, [page.port1, link.port1]);
+    pages.push(page.port2); links.push(link.port2);
+  }
+  start("encoder", links);
+  e.sender.postMessage("cutline:encoder-port", id, pages);
+  return true;
 });
 ipcMain.handle("cutline:export-end", async (_e, id, abort) => {
   const x = openExports.get(id);

@@ -1,0 +1,31 @@
+// node test/ready.test.mjs : which pieces of an export stay good after an edit.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+const store = `const layoutMain = (p) => { let t = 0; return p.main.map((s) => { t += s.gap || 0; const o = { ...s, start: t }; t += s.dur; return o; }); };
+const projectDuration = (p) => Math.max(p.main.reduce((a, s) => a + (s.gap || 0) + s.dur, 0), ...p.texts.map((t) => t.start + t.dur), 0);`;
+const src = store + fs.readFileSync(new URL("../src/ready.js", import.meta.url), "utf8").replace(/^import .*$/gm, "");
+const { pieceNames, packPiece, unpackPiece, fingerprint } = await import("data:text/javascript;base64," + Buffer.from(src).toString("base64"));
+const cfg = { codec: "avc", width: 1920, height: 1080, fps: 60, bitrate: 19e6 };
+const base = () => ({ width: 1920, height: 1080, fps: 60, media: { v: { id: "v", kind: "video", path: "a.mp4", url: "x" }, s: { id: "s", kind: "audio" }, h: { id: "h", kind: "html" } },
+  main: [{ id: "a", mediaId: "v", in: 0, dur: 10 }, { id: "b", mediaId: "v", in: 20, dur: 10 }, { id: "c", mediaId: "v", in: 40, dur: 10 }], texts: [{ id: "t", start: 12.6, dur: 0.8, text: "hi" }], overlays: [], audio: [], effects: [] });
+const names = (p, stamps = { v: "1|1" }, c = cfg) => pieceNames(p, c, stamps, "1");
+const changed = (fn, ...more) => { const p = base(); fn(p); const a = names(base()), b = names(p, ...more); return b.flatMap((n, i) => (n !== a[i] ? [i] : [])); };
+assert.equal(names(base()).length, 15);
+assert.equal(new Set(names(base())).size, 15, "every piece has its own name");
+assert.deepEqual(changed(() => {}), []);
+assert.deepEqual(changed((p) => { p.texts[0].text = "bye"; }), [6], "a text only touches its own stretch");
+assert.deepEqual(changed((p) => { p.texts[0].start = 22.6; }), [6, 11], "moving it touches the old and the new place");
+assert.deepEqual(changed((p) => { p.audio.push({ id: "m", mediaId: "s", start: 0, dur: 30 }); p.main[0].audio = { volume: 0.2 }; p.media.v.url = "y"; }), [], "sound never changes the picture");
+assert.deepEqual(changed((p) => { p.main[2].adjust = { brightness: 1 }; }).at(0), 4, "also the neighbours of a clip, for transitions");
+assert.equal(changed((p) => { p.main[0].dur = 9; }).length, 15, "everything after a trim moves");
+assert.equal(changed(() => {}, { v: "2|2" }).length, 15, "another file under the same name");
+assert.equal(changed(() => {}, undefined, { ...cfg, bitrate: 1e6 }).length, 15);
+assert.deepEqual(names({ ...base(), overlays: [{ id: "o", mediaId: "h", start: 4.6, dur: 0.8 }] }).flatMap((n, i) => (n ? [] : [i])), [2], "HTML clips are always drawn new");
+const nested = (dur) => { const p = base(); p.media.n = { id: "n", kind: "compound", sequence: { main: [{ mediaId: "v", dur }] } }; p.overlays = [{ id: "o", mediaId: "n", start: 4.6, dur: 0.8 }]; return names(p); };
+assert.notEqual(nested(1)[2], nested(2)[2], "the inside of a compound clip counts");
+assert.match(fingerprint("x"), /^[0-9a-f]{28}$/);
+const piece = { luma: false, info: { codec: "avc1" }, config: Uint8Array.of(1, 2, 3), packets: [Uint8Array.of(9, 8), Uint8Array.of(7)], thumbs: [[0, Uint8Array.of(5)]] };
+assert.deepEqual(JSON.parse(JSON.stringify(unpackPiece(packPiece(piece), 2))), JSON.parse(JSON.stringify(piece)));
+assert.equal(unpackPiece(packPiece(piece).subarray(0, -1), 2), null, "a cut-off file is refused");
+assert.equal(unpackPiece(packPiece(piece), 3), null);
+console.log("ready: ok");

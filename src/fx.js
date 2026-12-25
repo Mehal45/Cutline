@@ -44,10 +44,23 @@ export const FILTERS = {
   bw: { label: "Black & white", p: {}, gray: 1 },
   noir: { label: "Noir", p: { contrast: 0.55, vignette: 0.45 }, gray: 1 },
   sepia: { label: "Sepia", p: { contrast: 0.05 }, sepia: 1 },
+  tealOrange: { label: "Teal & orange", p: { contrast: 0.18, saturation: 0.12 }, sh: [-0.3, 0.08, 0.2], hi: [0.32, 0.1, -0.25] },
+  blockbuster: { label: "Blockbuster", p: { contrast: 0.35, exposure: -0.05, vignette: 0.3, saturation: -0.1 }, sh: [-0.2, 0.02, 0.2], hi: [0.2, 0.08, -0.12] },
+  summer: { label: "Summer", p: { exposure: 0.1, temperature: 0.25, saturation: 0.25, vibrance: 0.2 } },
+  autumn: { label: "Autumn", p: { temperature: 0.4, tint: 0.08, saturation: 0.12, contrast: 0.1 }, sh: [0.12, 0.02, -0.12] },
+  mint: { label: "Mint", p: { tint: -0.2, fade: 0.2, exposure: 0.06, saturation: -0.1 }, hi: [-0.08, 0.14, 0.06] },
+  berry: { label: "Berry", p: { tint: 0.3, contrast: 0.12, saturation: 0.15 }, sh: [0.15, -0.08, 0.2] },
+  food: { label: "Tasty", p: { temperature: 0.2, saturation: 0.3, exposure: 0.08, contrast: 0.1, sharpen: 0.2 } },
+  crisp: { label: "Crisp", p: { contrast: 0.2, sharpen: 0.4, vibrance: 0.25 } },
+  faded: { label: "Faded", p: { fade: 0.45, saturation: -0.35, exposure: 0.05 } },
+  midnight: { label: "Midnight", p: { exposure: -0.25, temperature: -0.4, contrast: 0.15, vignette: 0.35 }, sh: [-0.1, -0.02, 0.25] },
+  neon: { label: "Neon night", p: { contrast: 0.3, saturation: 0.45, exposure: -0.05 }, sh: [0.2, -0.15, 0.35], hi: [-0.05, 0.15, 0.3] },
+  portrait: { label: "Soft portrait", p: { exposure: 0.08, contrast: -0.08, temperature: 0.12, vibrance: 0.12, highlights: -0.2, shadows: 0.2 } },
+  silver: { label: "Silver", p: { contrast: 0.2, exposure: 0.08, grain: 0.15 }, gray: 0.85 },
 };
 
 /** Effects by category. `mode` is the shader branch; ids stay stable in saved projects. */
-export const EFFECT_CATEGORIES = ["Distortion & Glitch", "Optical & Lens", "Light & Shadow", "Retro", "Party & Club", "Artistic"];
+export const EFFECT_CATEGORIES = ["Distortion & Glitch", "Optical & Lens", "Light & Shadow", "Retro", "Party & Club", "Artistic", "Weather & Particles"];
 export const EFFECTS = {
   glitch: { label: "Glitch", cat: 0, mode: 1 },
   rgbSplit: { label: "RGB split", cat: 0, mode: 2 },
@@ -106,6 +119,32 @@ export const EFFECTS = {
   emboss: { label: "Emboss", cat: 5, mode: 76 },
   xray: { label: "X-ray", cat: 5, mode: 78 },
   colorPop: { label: "Colour pop (red)", cat: 5, mode: 79 },
+  heatHaze: { label: "Heat haze", cat: 0, mode: 80 },
+  staticTv: { label: "Bad signal", cat: 0, mode: 81 },
+  pixelSort: { label: "Pixel drip", cat: 0, mode: 82 },
+  spinBlur: { label: "Spin blur", cat: 1, mode: 83 },
+  frosted: { label: "Frosted glass", cat: 1, mode: 84 },
+  edgeBlur: { label: "Soft edges", cat: 1, mode: 85 },
+  lightSweep: { label: "Light sweep", cat: 2, mode: 86 },
+  filmBurn: { label: "Film burn", cat: 2, mode: 87 },
+  policeLights: { label: "Police lights", cat: 2, mode: 88 },
+  super8: { label: "Super 8", cat: 3, mode: 89 },
+  hologram: { label: "Hologram", cat: 3, mode: 90 },
+  gameboy: { label: "Handheld game", cat: 3, mode: 91 },
+  zoomPulse: { label: "Zoom punch", cat: 4, mode: 92 },
+  tunnel: { label: "Echo tunnel", cat: 4, mode: 93 },
+  grid2: { label: "Split ×4", cat: 4, mode: 94 },
+  oilPaint: { label: "Oil paint", cat: 5, mode: 95 },
+  crosshatch: { label: "Crosshatch", cat: 5, mode: 96 },
+  mosaic: { label: "Hexagon mosaic", cat: 5, mode: 97 },
+  blueprint: { label: "Blueprint", cat: 5, mode: 98 },
+  popArt: { label: "Pop art", cat: 5, mode: 99 },
+  snow: { label: "Snow", cat: 6, mode: 100 },
+  rain: { label: "Rain", cat: 6, mode: 101 },
+  bokeh: { label: "Floating lights", cat: 6, mode: 102 },
+  embers: { label: "Embers", cat: 6, mode: 103 },
+  fog: { label: "Fog", cat: 6, mode: 104 },
+  sparkles: { label: "Sparkles", cat: 6, mode: 105 },
 };
 
 // ---------------- what an item needs ----------------
@@ -199,7 +238,7 @@ void main(){
 }`;
 
 const EFFECT = COMMON + `
-uniform int mode;
+//MODE
 uniform float amount;
 const float PI = 3.14159265;
 vec4 blurAt(vec2 p, float r){
@@ -506,6 +545,119 @@ void main(){
     c = S(p); vec3 rgb = unpm(c);
     float red = smoothstep(0.08, 0.25, rgb.r - max(rgb.g, rgb.b));
     c = pm(mix(rgb, mix(vec3(luma(rgb)), rgb, red), A), c.a);
+  } else if (mode == 80) {
+    vec2 n = vec2(noise(vec2(p.x * 14.0, p.y * 22.0 - time * 3.0)), noise(vec2(p.x * 14.0 + 40.0, p.y * 22.0 - time * 3.4))) - 0.5;
+    c = S(p + n * 0.022 * A);
+  } else if (mode == 81) {
+    float t = floor(time * 15.0), roll = fract(time * 0.35);
+    float tear = (noise(vec2(p.y * 40.0, t)) - 0.5) * step(0.62, noise(vec2(p.y * 5.0, t * 0.7))) * 0.16 * A;
+    vec4 s = S(vec2(fract(p.x + tear), p.y)); vec3 rgb = mix(unpm(s), vec3(luma(unpm(s))), 0.55 * A);
+    rgb = mix(rgb, vec3(rnd(floor(p * res / 2.0) + t)), A * (0.22 + 0.4 * smoothstep(0.08, 0.0, abs(p.y - roll))));
+    c = pm(rgb, s.a);
+  } else if (mode == 82) {
+    float col = floor(p.x * 160.0), len = pow(rnd(vec2(col, 3.0)), 2.0) * 0.45 * A * (0.75 + 0.25 * sin(time * 1.5 + col));
+    float src = p.y; for (int i = 0; i < 14; i++) { float y = p.y + len * float(i) / 14.0; if (luma(unpm(S(vec2(p.x, y)))) > 0.62) { src = y; break; } }
+    c = S(vec2(p.x, src));
+  } else if (mode == 83) {
+    vec2 d = (p - 0.5) * vec2(asp, 1.0); vec4 acc = vec4(0.0);
+    for (int i = 0; i < 18; i++) { float g = (float(i) / 17.0 - 0.5) * 0.3 * A; acc += S(mat2(cos(g), -sin(g), sin(g), cos(g)) * d / vec2(asp, 1.0) + 0.5); }
+    c = acc / 18.0;
+  } else if (mode == 84) {
+    vec2 g = p * res / 7.0; vec4 acc = vec4(0.0);
+    for (int i = 0; i < 6; i++) { float fi = float(i); acc += S(p + (vec2(rnd(floor(g) + fi), rnd(floor(g) + fi + 31.0)) - 0.5) * 0.05 * A); }
+    c = acc / 6.0;
+  } else if (mode == 85) {
+    float k = smoothstep(0.22, 0.75, length((p - 0.5) * vec2(asp, 1.0) / max(asp, 1.0) * 1.6)); c = blurAt(p, 0.03 * A * k);
+  } else if (mode == 86) {
+    float x = fract(time * 0.45) * 2.4 - 0.7, d = p.x + (p.y - 0.5) * 0.35 - x;
+    c = blendScreen(S(p), vec3(1.0, 0.97, 0.9) * A * (0.75 * smoothstep(0.09, 0.0, abs(d)) + 0.35 * smoothstep(0.02, 0.0, abs(d - 0.13))));
+  } else if (mode == 87) {
+    float n = noise(p * vec2(2.2, 1.6) + vec2(time * 0.9, -time * 0.4)) * 0.65 + noise(p * 5.0 - time * 0.7) * 0.35;
+    float side = pow(abs(p.x - 0.5) * 2.0, 1.4), k = smoothstep(0.62, 1.15, n + side * 0.62 * (0.7 + 0.3 * sin(time * 1.7)));
+    c = blendScreen(S(p), mix(vec3(0.95, 0.16, 0.02), vec3(1.0, 0.82, 0.35), k) * k * A * 1.25);
+  } else if (mode == 88) {
+    float s = sin(time * 7.0); vec4 base = S(p);
+    vec3 l = vec3(1.0, 0.05, 0.08) * max(0.0, s) * smoothstep(1.0, 0.0, p.x) + vec3(0.08, 0.2, 1.0) * max(0.0, -s) * smoothstep(0.0, 1.0, p.x);
+    c = pm(unpm(base) * (1.0 - 0.35 * A) + l * A * (0.35 + 0.6 * luma(unpm(base))), base.a);
+  } else if (mode == 89) {
+    float t = floor(time * 16.0); vec2 j = (vec2(rnd(vec2(t, 1.0)), rnd(vec2(t, 2.0))) - 0.5) * 0.007 * A;
+    c = S((p - 0.5) * (1.0 - 0.02 * A) + 0.5 + j); vec3 rgb = unpm(c);
+    rgb = mix(rgb, rgb * vec3(1.12, 0.98, 0.74) + vec3(0.07, 0.03, 0.0), A); rgb += (rnd(p * res + t) - 0.5) * 0.2 * A;
+    rgb *= 1.0 - A * 0.16 * rnd(vec2(t, 5.0));
+    vec2 q = abs(p - 0.5) * vec2(asp, 1.0) - vec2(asp * 0.5 - 0.09, 0.41); float d = length(max(q, 0.0));
+    rgb *= mix(1.0, smoothstep(0.1, 0.065, d), A); c = pm(rgb, c.a);
+  } else if (mode == 90) {
+    float t = floor(time * 12.0), off = step(0.94, rnd(vec2(floor(p.y * 30.0), t))) * 0.02 * A; vec2 g = p + vec2(off, 0.0);
+    float l = luma(vec3(S(g + vec2(0.004 * A, 0)).r, S(g).g, S(g - vec2(0.004 * A, 0)).b)); vec4 base = S(p);
+    vec3 h = vec3(0.12, 0.75, 1.0) * (l * 1.25 + 0.06) + vec3(0.25, 0.9, 1.0) * edge(p) * 0.6;
+    h *= 0.78 + 0.22 * sin(p.y * res.y * 0.9 + time * 9.0); h *= 0.93 + 0.07 * sin(time * 31.0); h += vec3(0.1, 0.4, 0.5) * smoothstep(0.03, 0.0, abs(fract(p.y + time * 0.25) - 0.5));
+    c = pm(mix(unpm(base), h, A), base.a);
+  } else if (mode == 91) {
+    vec2 cell = vec2(1.0 / (160.0 * asp / 1.11), 1.0 / 144.0); vec2 q = floor(p / cell); vec4 s = S((q + 0.5) * cell);
+    float l = luma(unpm(s)) * 1.1 + (mod(q.x + q.y, 2.0) - 0.5) * 0.12; float n = clamp(floor(l * 4.0), 0.0, 3.0);
+    vec3 g = n < 1.0 ? vec3(0.06, 0.22, 0.06) : n < 2.0 ? vec3(0.19, 0.38, 0.19) : n < 3.0 ? vec3(0.55, 0.67, 0.06) : vec3(0.61, 0.74, 0.06);
+    c = pm(mix(unpm(S(p)), g, A), s.a);
+  } else if (mode == 92) {
+    float b = fract(time * 2.0), k = exp(-b * 6.0) * A; vec4 acc = vec4(0.0);
+    for (int i = 0; i < 8; i++) acc += S((p - 0.5) / (1.0 + k * (0.22 + 0.012 * float(i))) + 0.5); c = acc / 8.0;
+  } else if (mode == 93) {
+    vec3 acc = vec3(0.0); vec4 base = S(p); acc = unpm(base);
+    for (int i = 1; i < 7; i++) { float fi = float(i), z = 1.0 - fi * 0.13 * A - 0.02 * sin(time * 2.0); vec2 q = (p - 0.5) / z + 0.5;
+      if (all(greaterThan(q, vec2(0.0))) && all(lessThan(q, vec2(1.0)))) acc = mix(acc, unpm(S(q)), 0.55); }
+    c = pm(acc, base.a);
+  } else if (mode == 94) {
+    c = mix(S(p), S(fract(p * 2.0)), A);
+  } else if (mode == 95) {
+    vec2 px = (1.0 + 3.0 * A) / res; vec3 best = vec3(0.0); float low = 1e3;
+    for (int k = 0; k < 4; k++) { vec2 s = vec2(k % 2 == 0 ? -1.0 : 1.0, k < 2 ? -1.0 : 1.0); vec3 m = vec3(0.0), q = vec3(0.0);
+      for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) { vec3 t = unpm(S(p + vec2(float(x), float(y)) * s * px)); m += t; q += t * t; }
+      m /= 16.0; q = abs(q / 16.0 - m * m); float v = q.r + q.g + q.b; if (v < low) { low = v; best = m; } }
+    vec4 base = S(p); best = mix(vec3(luma(best)), best, 1.0 + 0.3 * A); c = pm(mix(unpm(base), best, min(1.0, A * 1.6)), base.a);
+  } else if (mode == 96) {
+    vec4 base = S(p); float l = luma(unpm(base)); vec2 q = p * res / (res.y / 1080.0) / 9.0; float ink = 1.0;
+    if (l < 0.85) ink = min(ink, smoothstep(0.1, 0.35, abs(fract((q.x + q.y) * 0.7) - 0.5) + 0.02)); if (l < 0.6) ink = min(ink, smoothstep(0.1, 0.35, abs(fract((q.x - q.y) * 0.7) - 0.5) + 0.02));
+    if (l < 0.35) ink = min(ink, smoothstep(0.1, 0.35, abs(fract(q.x + q.y + 0.25) - 0.5))); if (l < 0.18) ink = min(ink, smoothstep(0.1, 0.4, abs(fract(q.x - q.y + 0.25) - 0.5)));
+    c = pm(mix(unpm(base), mix(vec3(0.12, 0.12, 0.16), vec3(0.98, 0.96, 0.91), ink) * (1.0 - 0.5 * smoothstep(0.2, 0.6, edge(p))), A), base.a);
+  } else if (mode == 97) {
+    float s = mix(0.008, 0.04, A); vec2 q = p * vec2(asp, 1.0) / s, r = vec2(1.0, 1.732), h = r * 0.5; vec2 a = mod(q, r) - h, b = mod(q - h, r) - h; vec2 g = dot(a, a) < dot(b, b) ? a : b;
+    vec4 t = S((q - g) * s / vec2(asp, 1.0)); vec2 u = abs(g); float d = max(dot(u, vec2(0.5, 0.866)), u.x); c = t; c.rgb *= 1.0 - 0.35 * smoothstep(0.42, 0.5, d);
+  } else if (mode == 98) {
+    vec4 base = S(p); vec2 q = p * vec2(asp, 1.0); float grid = max(step(0.965, fract(q.x * 20.0)), step(0.965, fract(q.y * 20.0))) * 0.13 + max(step(0.985, fract(q.x * 4.0)), step(0.985, fract(q.y * 4.0))) * 0.15;
+    vec3 rgb = vec3(0.05, 0.2, 0.47) * (0.75 + 0.5 * luma(unpm(base))) + grid + vec3(0.85, 0.93, 1.0) * smoothstep(0.12, 0.5, edge(p)); c = pm(mix(unpm(base), rgb, A), base.a);
+  } else if (mode == 99) {
+    vec2 q = fract(p * 2.0); float n = floor(p.x * 2.0) + floor(p.y * 2.0) * 2.0; vec4 s = S(q); float l = luma(unpm(s));
+    vec3 dk = 0.5 + 0.5 * cos(n * 1.9 + vec3(0.4, 2.6, 4.4)), li = 0.5 + 0.5 * cos(n * 1.9 + vec3(3.2, 5.0, 0.9));
+    vec3 rgb = l < 0.3 ? dk * 0.45 : l < 0.6 ? mix(dk, li, 0.35) : li * 0.4 + 0.6; c = mix(S(p), pm(rgb, s.a), A);
+  } else if (mode == 100) {
+    float f = 0.0;
+    for (int i = 0; i < 6; i++) { float fi = float(i), z = 5.0 + fi * 4.0; vec2 q = p * vec2(asp, 1.0) * z + vec2(sin(time * 0.6 + fi * 2.0) * 0.6 + fi * 7.3, time * (1.9 + fi * 0.28)); vec2 id = floor(q);
+      vec2 o2 = vec2(rnd(id + fi), rnd(id + fi + 9.0)) * 0.6 + 0.2; float r = 0.05 + 0.09 * rnd(id + 4.0); f += smoothstep(r, r * 0.25, distance(fract(q), o2)) * step(0.45, rnd(id + 2.0)) * (1.0 - fi * 0.11); }
+    c = blendScreen(S(p), vec3(min(1.0, f)) * A);
+  } else if (mode == 101) {
+    float f = 0.0;
+    for (int i = 0; i < 4; i++) { float fi = float(i); vec2 q = vec2((p.x * asp + p.y * 0.12) * (26.0 + fi * 16.0), p.y * (1.6 + fi * 0.5) + time * (4.4 + fi * 0.7)); float col = floor(q.x); q.y += rnd(vec2(col, fi)) * 9.0;
+      float on = step(0.55, rnd(vec2(col, floor(q.y) + fi * 13.0))), y = fract(q.y); f += on * smoothstep(0.16, 0.0, abs(fract(q.x) - 0.5)) * smoothstep(0.0, 0.1, y) * smoothstep(0.42, 0.1, y) * (0.5 - fi * 0.07); }
+    vec4 b = S(p + vec2(0.0, f * 0.006)); b.rgb *= 1.0 - 0.18 * A; c = blendScreen(b, vec3(0.72, 0.82, 0.95) * f * A);
+  } else if (mode == 102) {
+    vec3 l = vec3(0.0);
+    for (int i = 0; i < 16; i++) { float fi = float(i); vec2 ctr = vec2(asp * fract(rnd(vec2(fi, 1.0)) + 0.03 * sin(time * 0.5 + fi)), fract(rnd(vec2(fi, 2.0)) + time * (0.015 + 0.03 * rnd(vec2(fi, 3.0)))) * 1.3 - 0.15);
+      float r = 0.03 + 0.07 * rnd(vec2(fi, 4.0)), d = distance(p * vec2(asp, 1.0), ctr); vec3 col = mix(vec3(1.0, 0.7, 0.35), 0.5 + 0.5 * cos(fi * 2.1 + vec3(0, 2, 4)), 0.45);
+      l += col * (smoothstep(r, r * 0.86, d) * 0.28 + smoothstep(0.012, 0.0, abs(d - r * 0.93)) * 0.16) * (0.65 + 0.35 * sin(time * 1.4 + fi * 3.0)); }
+    c = blendScreen(S(p), min(l, vec3(1.0)) * A);
+  } else if (mode == 103) {
+    vec3 l = vec3(0.0);
+    for (int i = 0; i < 5; i++) { float fi = float(i), z = 6.0 + fi * 4.0; vec2 q = p * vec2(asp, 1.0) * z + vec2(sin(time * 1.1 + p.y * 5.0 + fi) * 0.5 + fi * 3.7, -time * (1.6 + fi * 0.5)); vec2 id = floor(q);
+      float on = step(0.72, rnd(id + fi)), r = 0.045 + 0.05 * rnd(id + 5.0); vec2 o2 = vec2(rnd(id + 1.0), rnd(id + 7.0)) * 0.6 + 0.2; float d = distance(fract(q), o2);
+      l += (vec3(1.0, 0.85, 0.5) * smoothstep(r, 0.0, d) + vec3(1.0, 0.32, 0.05) * smoothstep(r * 4.0, 0.0, d) * 0.45) * on * (0.55 + 0.45 * sin(time * 9.0 + id.x * 5.0)); }
+    l += vec3(0.5, 0.13, 0.02) * smoothstep(0.45, 0.0, p.y) * 0.5; c = blendScreen(S(p), min(l, vec3(1.0)) * A);
+  } else if (mode == 104) {
+    vec2 q = p * vec2(asp, 1.0) * 2.2; float n = 0.0, w = 0.5; for (int i = 0; i < 5; i++) { n += w * noise(q + vec2(time * (0.16 + 0.05 * float(i)), float(i) * 7.0)); q *= 2.03; w *= 0.5; }
+    vec4 base = S(p); c = pm(mix(unpm(base), vec3(0.83, 0.86, 0.9), A * smoothstep(0.25, 0.85, n) * mix(1.0, 0.45, p.y)), base.a);
+  } else if (mode == 105) {
+    vec3 l = vec3(0.0);
+    for (int i = 0; i < 22; i++) { float fi = float(i), life = time * 0.9 + rnd(vec2(fi, 1.0)) * 5.0, n = floor(life), u = fract(life); vec2 d = p * vec2(asp, 1.0) - vec2(asp * rnd(vec2(fi, n)), rnd(vec2(n, fi + 3.0)));
+      float s = sin(u * PI) * (0.018 + 0.035 * rnd(vec2(fi, 8.0))); l += (smoothstep(s, 0.0, abs(d.x)) * smoothstep(s * 0.1, 0.0, abs(d.y)) + smoothstep(s, 0.0, abs(d.y)) * smoothstep(s * 0.1, 0.0, abs(d.x)) + smoothstep(s * 0.45, 0.0, length(d)) * 0.8) * vec3(1.0, 0.96, 0.82); }
+    c = blendScreen(S(p), min(l, vec3(1.0)) * A);
   } else {
     c = S(p);
   }
@@ -540,6 +692,12 @@ function compile(src) {
   return { p, u: (name) => { if (!uniforms.has(name)) uniforms.set(name, gl.getUniformLocation(p, name)); return uniforms.get(name); } };
 }
 
+/**
+ * One small program per effect, made the first time it's used. With all effects in one shader, a computer without a
+ * strong graphics card worked out every one of them for every pixel (0.3 s a frame, so hours for a long video).
+ */
+const effectProg = (mode) => (progs["effect" + mode] ??= compile(EFFECT.replace("//MODE", `const int mode = ${mode};`)));
+
 function makeTex() {
   const t = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, t);
@@ -555,7 +713,6 @@ function init(W, H) {
   gl = canvas.getContext("webgl2", { premultipliedAlpha: true, alpha: true, preserveDrawingBuffer: true, antialias: false });
   if (!gl) throw new Error("WebGL2 is not available");
   progs.grade = compile(GRADE);
-  progs.effect = compile(EFFECT);
   progs.copy = compile(COPY);
   const buf = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, buf);
@@ -637,8 +794,7 @@ export function applyFx(source, s, time, W, H) {
   for (const f of s.fx || []) {
     const def = EFFECTS[f.type];
     if (!def || !(f.amount > 0)) continue;
-    passes.push({ prog: progs.effect, set: (P) => {
-      gl.uniform1i(P.u("mode"), def.mode);
+    passes.push({ prog: effectProg(def.mode), set: (P) => {
       gl.uniform1f(P.u("amount"), Math.min(1, f.amount));
     } });
   }

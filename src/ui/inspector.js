@@ -2,7 +2,7 @@
 import { PHONE } from "../phone.js";
 import React, { useState, useRef, useEffect } from "react";
 import { useStore, usePanelTime, edit, editLive, checkpoint, findItem, getState, setState, projectDuration } from "../store.js";
-import { clipSpeed, clipTransform, BLEND_MODES, ANIMATIONS, TRANSITIONS, itemBounds } from "../engine.js";
+import { clipSpeed, clipTransform, BLEND_MODES, ANIMATIONS, LOOPS as MOVES, TRANSITIONS, itemBounds } from "../engine.js";
 import {
   deleteSelection, rippleDelete, copySelection, duplicateSelection, setClipSpeed, SPEED_PRESETS, freezeFrame,
   mergeClips, detachAudio, applyFilter, toast, setAnimatable, toggleKeyframe, localTime, mirrorSelection,
@@ -17,6 +17,7 @@ import { saveElement } from "../elements.js";
 import { html, itemStart, Field, Section, KSlider, Slider, CurveEditor, Icon, db, dbDown, secs, NumInput } from "./kit.js";
 import { FONTS, loadFont, familyCss, canListSystemFonts, loadSystemFonts, rememberFont, fontName } from "./fonts.js";
 import { SpeedCurveEditor } from "./speedcurve.js";
+import { AnimPicker, TransitionPicker } from "./motion-picker.js";
 import { MATERIALS, ANIMATORS, LOOPS, THREE_DEFAULT } from "../text3d.js";
 import { hasCurve } from "../speed.js";
 import { setDefaultEase, defaultEase, propAt, hasKeys, keyAt } from "../keyframes.js";
@@ -66,22 +67,6 @@ function Shell({ tabs, tab, setTab, children, note }) {
 /** Segmented sub-tabs (Basic | Remove BG | Effects). */
 function Seg({ items, value, onChange }) {
   return html`<div class="seg-ctl">${items.map(([k, l]) => html`<button key=${k} class=${value === k ? "on" : ""} onClick=${() => onChange(k)}>${l}</button>`)}</div>`;
-}
-
-function AnimFields({ anim, onChange, textOnly }) {
-  const opts = Object.entries(ANIMATIONS).filter(([, v]) => textOnly || !v.textOnly);
-  // New animations start with the length you used last (texts and clips remembered separately).
-  const memo = (key) => `${textOnly ? "textAnim" : "clipAnim"}.${key}`;
-  const part = (key, label) => html`<div class="anim-row">
-    <${Field} label=${label}>
-      <select value=${anim[key].type} onChange=${(e) => onChange(key, { type: e.target.value, ...(anim[key].type === "none" ? { dur: lastDur(memo(key), anim[key].dur) } : {}) })}>
-        ${opts.map(([k, v]) => html`<option value=${k}>${v.label}</option>`)}
-      </select>
-    <//>
-    <${Slider} label="Duration" value=${anim[key].dur} min=${0.05} max=${3} step=${0.05} format=${secs}
-      onChange=${(v) => { onChange(key, { dur: v }); rememberDur(memo(key), v); }} />
-  </div>`;
-  return html`<div>${part("in", "In animation")}${part("out", "Out animation")}</div>`;
 }
 
 function SpeedFields({ speed, ids, kind, id }) {
@@ -349,6 +334,8 @@ function otherLooks(item, hasKey = (p) => !!item.keyframes && Object.keys(item.k
     const type = item.anim?.[k]?.type;
     if (type && type !== "none") out.push([`${l}: ${ANIMATIONS[type]?.label || type}`, ["animation"], (it) => (it.anim[k].type = "none")]);
   }
+  const lp = item.anim?.loop?.type;
+  if (lp && lp !== "none") out.push([`Constant animation: ${MOVES[lp]?.label || lp}`, ["animation"], (it) => delete it.anim.loop]);
   return out;
 }
 
@@ -514,9 +501,9 @@ function SmoothControls({ kind, item }) {
 function AnimateSection({ kind, item, textOnly, onAnim, note, only }) {
   const set = liveSet(kind, item.id);
   return html`<div>
-    ${(!only || only === "inout") && html`<${Section} title="In & out animation">
+    ${(!only || only === "inout") && html`<${Section} title="Animation">
       ${note}
-      <${AnimFields} textOnly=${textOnly} anim=${item.anim} onChange=${onAnim || ((k, v) => set((s) => Object.assign(s.anim[k], v)))} />
+      <${AnimPicker} textOnly=${textOnly} anim=${item.anim} onChange=${onAnim || ((k, v) => set((s) => { s.anim = { ...s.anim, [k]: { ...(s.anim?.[k] || {}), ...v } }; }))} />
     <//>`}
     ${!only && html`<${MotionSection} kind=${kind} item=${item} />`}
     ${(!only || only === "keys") && html`<${Section} title="Keyframe curves">
@@ -931,7 +918,7 @@ function MultiTextFields({ texts }) {
     <h3>Style for ${texts.length} ${label}</h3>
     ${differ.length > 0 && html`<p class="muted">They don't all share the same ${differ.join(", ")}; showing the first one's. Any change applies to all ${texts.length}.</p>`}
     <${Tabs} tabs=${[["font", "Font & size"], ["look", "Colour & box"], ["anim", "Animation"], ["place", "Position"]]} tab=${tab} setTab=${setTab} />
-    ${tab === "anim" && html`<${AnimFields} textOnly anim=${texts[0].anim} onChange=${setAnimOn(ids)} />`}
+    ${tab === "anim" && html`<${AnimPicker} textOnly anim=${texts[0].anim} onChange=${setAnimOn(ids)} />`}
     ${tab === "font" && html`<${TextFontFields} st=${st} setSt=${setSt} />`}
     ${tab === "look" && html`<${TextLookFields} st=${st} setSt=${setSt} />`}
     ${tab === "place" && html`
@@ -1048,13 +1035,10 @@ export function Inspector() {
     if (!seg?.transition) return html`<${Shell} tabs=${[["t", "Transition"]]} tab="t" />`;
     const set = (fn) => edit((p) => fn(p.main.find((s) => s.id === seg.id).transition));
     return html`<${Shell} tabs=${[["t", "Transition"]]} tab="t">
-      <div class="grid2">
-        ${Object.entries(TRANSITIONS).map(([k, label]) => html`<button key=${k}
-          class=${seg.transition.type === k ? "chip on" : "chip"} onClick=${() => set((t) => (t.type = k))}>${label}</button>`)}
-      </div>
       <${Slider} label="Duration" value=${seg.transition.dur} min=${0.1} max=${3} step=${0.05} format=${secs}
         onChange=${(v) => { set((t) => (t.dur = v)); rememberDur("transition", v); }} />
       <button class="danger wide" onClick=${deleteSelection}>Remove transition</button>
+      <${TransitionPicker} value=${seg.transition.type} onPick=${(k) => set((t) => (t.type = k))} />
     <//>`;
   }
 

@@ -2,26 +2,61 @@
 // of frames, gaps between frames, pictures that don't match the timeline, and long black stretches.
 import { demux, SegmentDecoder } from "./decode.js";
 
-export const THUMB_W = 64, THUMB_H = 36;
+import { lumaThumb, THUMB_W, THUMB_H } from "./luma.js";
+export { THUMB_W, THUMB_H };
 
 /** Keeps a tiny copy of some of the drawn frames while the export runs (4 a second). */
 export class Drawn {
   constructor(fps, frames) {
+    this.luma = false;
     this.every = Math.max(1, Math.round(fps / 4));
     this.frames = frames;
     this.thumbs = new Map(); // frame -> Uint8Array (brightness)
-    this.ctx = new OffscreenCanvas(THUMB_W, THUMB_H).getContext("2d", { willReadFrequently: true });
+    this.later = []; // small copies still in the graphics card: read a few frames later, so nothing waits for it
   }
+  wants(i) { return i % this.every === 0 || i === this.frames - 1; }
+  /** The fast writer has the picture's brightness bytes anyway: it makes the tiny copy (see luma.js). */
+  add(i, thumb, luma = true) { this.luma = luma; this.thumbs.set(i, thumb); }
   look(i, canvas) {
-    if (i % this.every === 0 || i === this.frames - 1) this.thumbs.set(i, small(this.ctx, canvas));
+    if (this.wants(i)) this.later.push([i, shrink(canvas)]);
+    if (this.later.length > 3) this.read();
   }
+  read() { const [i, c] = this.later.shift(); this.thumbs.set(i, brightness(c)); }
+  /** After the last frame. */
+  settle() { while (this.later.length) this.read(); }
 }
 
-function small(ctx, pic) {
+/** A tiny copy; the check makes its copies the same way, so both are scaled alike. */
+function shrink(pic) {
+  const ctx = new OffscreenCanvas(THUMB_W, THUMB_H).getContext("2d");
   ctx.drawImage(pic, 0, 0, THUMB_W, THUMB_H);
+  return ctx;
+}
+
+/** A decoded picture as a canvas: without a graphics card a video picture is shrunk differently than a canvas. */
+let whole = null;
+function onCanvas(pic) {
+  const w = pic.displayWidth, h = pic.displayHeight;
+  if (whole?.canvas.width !== w || whole.canvas.height !== h) whole = new OffscreenCanvas(w, h).getContext("2d");
+  whole.drawImage(pic, 0, 0, w, h);
+  return whole.canvas;
+}
+
+function brightness(ctx) {
   const d = ctx.getImageData(0, 0, THUMB_W, THUMB_H).data, out = new Uint8Array(THUMB_W * THUMB_H);
   for (let i = 0; i < out.length; i++) out[i] = (d[i * 4] * 54 + d[i * 4 + 1] * 183 + d[i * 4 + 2] * 19) >> 8;
   return out;
+}
+
+/** The same for a decoded picture. */
+async function lumaOf(pic) {
+  const { width: w, height: h } = pic.visibleRect, bytes = new Uint8Array(pic.allocationSize());
+  const [y] = await pic.copyTo(bytes);
+  if (!/^(NV12|I420)/.test(pic.format || "")) return null;
+  if (y.offset === 0 && y.stride === w) return lumaThumb(bytes, w, h);
+  const flat = new Uint8Array(w * h);
+  for (let r = 0; r < h; r++) flat.set(bytes.subarray(y.offset + r * y.stride, y.offset + r * y.stride + w), r * w);
+  return lumaThumb(flat, w, h);
 }
 
 /** The biggest difference between two small pictures, over blocks of 8x6 (so a small wrong part still counts). */
@@ -62,16 +97,18 @@ export async function checkExport(media, made, { compare = 40 } = {}) {
   }
   for (const [a, b] of blackStretches(made.drawn.thumbs, made.drawn.every, made.fps)) say(made.from + a, "Black picture", `for ${(b - a).toFixed(1)} s`);
   const kept = [...made.drawn.thumbs.keys()].filter((i) => i < d.samples.length).sort((a, b) => a - b);
-  const step = Math.max(1, kept.length / compare), ctx = new OffscreenCanvas(THUMB_W, THUMB_H).getContext("2d", { willReadFrequently: true });
+  const step = Math.max(1, kept.length / compare);
   let compared = 0;
   for (let k = 0; k < kept.length; k += step) {
     const i = kept[Math.floor(k)];
     const dec = new SegmentDecoder(d, (i + 0.25) / made.fps);
     try {
       const pic = await dec.frameAt((i + 0.25) / made.fps);
-      if (pic && difference(small(ctx, pic), made.drawn.thumbs.get(i)) > 24) say(at(i), "Picture doesn't match", "The finished file shows something else here than the timeline.");
+      const seen = pic && (made.drawn.luma ? await lumaOf(pic) : brightness(shrink(onCanvas(pic))));
+      if (seen && difference(seen, made.drawn.thumbs.get(i)) > 24) say(at(i), "Picture doesn't match", "The finished file shows something else here than the timeline.");
       compared++;
     } catch (e) { say(at(i), "Can't be played", String(e?.message || e)); } finally { dec.close(); }
   }
+  whole = null;
   return { compared, problems: problems.sort((a, b) => a.t - b.t) };
 }
